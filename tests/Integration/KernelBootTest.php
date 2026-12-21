@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Tests\Integration;
 
+use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidator;
+use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
@@ -15,8 +17,10 @@ use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
 /**
  * The bundle boots in a host with only the bundles it requires:
- * FrameworkBundle, DoctrineBundle and DoctrineMigrationsBundle. No database
- * needed: the platform comes from `serverVersion` in `DATABASE_URL`.
+ * FrameworkBundle, SecurityBundle, DoctrineBundle, DoctrineMigrationsBundle,
+ * ApiPlatformBundle and ApiPlatformUtilsBundle; no platform package. No
+ * database needed: the platform comes from `serverVersion` in
+ * `DATABASE_URL`.
  */
 final class KernelBootTest extends KernelTestCase
 {
@@ -25,10 +29,34 @@ final class KernelBootTest extends KernelTestCase
         $kernel = self::bootKernel();
 
         self::assertSame(
-            ['FrameworkBundle', 'DoctrineBundle', 'DoctrineMigrationsBundle', 'CollectionsBundle'],
+            [
+                'FrameworkBundle',
+                'SecurityBundle',
+                'DoctrineBundle',
+                'DoctrineMigrationsBundle',
+                'ApiPlatformBundle',
+                'ApiPlatformUtilsBundle',
+                'CollectionsBundle',
+            ],
             array_keys($kernel->getBundles()),
         );
         self::assertTrue(self::getContainer()->has('doctrine.orm.default_entity_manager'));
+    }
+
+    /**
+     * The OpenAPI document cache of dmstr/api-platform-utils-bundle is
+     * active, so its invalidator is the real one and not a no-op.
+     */
+    public function testProvidesTheOpenApiFactoryAndTheDocumentInvalidator(): void
+    {
+        self::bootKernel();
+
+        self::assertTrue(self::getContainer()->has('api_platform.openapi.factory'));
+        self::assertInstanceOf(
+            OpenApiDocumentInvalidator::class,
+            self::getContainer()->get(OpenApiDocumentInvalidatorInterface::class),
+        );
+        self::assertTrue(self::getContainer()->has('dmstr_api_platform_utils.cache.openapi'));
     }
 
     public function testPrependsTheOrmMapping(): void

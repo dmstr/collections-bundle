@@ -57,7 +57,9 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pdo_pgsql, mbstring
+          # sodium: required by dmstr/api-platform-utils-bundle
+          # (credential encryption)
+          extensions: pdo_pgsql, mbstring, sodium
           coverage: none
 
       - run: composer validate --strict
@@ -75,7 +77,8 @@ jobs:
       - name: Unit tests
         run: vendor/bin/phpunit --testsuite unit
 
-      # Runs the bundle migration (up, down to the first version, up again)
-      # and compares the ORM mapping with the migrated schema.
+      # The whole integration suite: the kernel boot, the bundle migration
+      # (up, down to the first version, up again), the comparison of the ORM
+      # mapping with the migrated schema and the API tests.
       - name: Integration tests (kernel and PostgreSQL ${{ matrix.postgres }})
         run: vendor/bin/phpunit --testsuite integration
