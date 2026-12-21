@@ -1,0 +1,7 @@
+# file generated with AI assistance: Claude Code - 2026-12-21 11:20:04 UTC
+/vendor/
+# A library ships no lockfile; the host application resolves the versions.
+/composer.lock
+/.phpunit.cache/
+# Cache and logs of the test kernel.
+/var/

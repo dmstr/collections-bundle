@@ -1,0 +1,81 @@
+# file generated with AI assistance: Claude Code - 2026-12-21 11:20:04 UTC
+name: Tests
+
+# Pushes to feature branches are not a trigger: every commit of an open pull
+# request would otherwise run twice (push and pull_request) and double the
+# minutes. A branch without a pull request can be run by hand.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same ref makes the running workflow obsolete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phpunit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.5"]
+        # The bundle must run on PostgreSQL 16 and 17, so it may use no SQL
+        # that only 17 knows; each major gets a job of its own.
+        postgres: ["16", "17"]
+    name: PHPUnit (PHP ${{ matrix.php }}, PostgreSQL ${{ matrix.postgres }})
+
+    # Only the major is pinned: each job tests the current minor release of
+    # its major, as a host application would update to it.
+    services:
+      database:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: collections_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d collections_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: "postgresql://app:app@127.0.0.1:5432/collections_test?serverVersion=${{ matrix.postgres }}&charset=utf8"
+      POSTGRES_MAJOR: ${{ matrix.postgres }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_pgsql, mbstring
+          coverage: none
+
+      - run: composer validate --strict
+
+      # A library has no composer.lock in its repository: the host
+      # application resolves the versions, so the tests run against the
+      # highest versions the constraints allow, as a new installation gets.
+      - run: composer update --no-interaction --no-progress
+
+      # A job that claims PostgreSQL 16 must really talk to a 16 server and
+      # tell DBAL so; otherwise it passes without testing what it names.
+      - name: Check PostgreSQL major version ${{ matrix.postgres }}
+        run: php .github/scripts/check-postgres-major.php
+
+      - name: Unit tests
+        run: vendor/bin/phpunit --testsuite unit
+
+      # Runs the bundle migration (up, down to the first version, up again)
+      # and compares the ORM mapping with the migrated schema.
+      - name: Integration tests (kernel and PostgreSQL ${{ matrix.postgres }})
+        run: vendor/bin/phpunit --testsuite integration
