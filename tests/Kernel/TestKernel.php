@@ -6,33 +6,57 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Tests\Kernel;
 
+use ApiPlatform\Symfony\Bundle\ApiPlatformBundle;
+use Dmstr\ApiPlatformUtils\ApiPlatformUtilsBundle;
+use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\CollectionsBundle;
 use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
 use Doctrine\Bundle\MigrationsBundle\DoctrineMigrationsBundle;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Bundle\SecurityBundle\SecurityBundle;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Kernel;
+use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
- * The smallest host of the bundle: FrameworkBundle, DoctrineBundle,
- * DoctrineMigrationsBundle and CollectionsBundle, nothing else. In
- * particular no platform package that would collect the permission tags,
- * so the tests prove the bundle stands on its own.
+ * The smallest host of the bundle: FrameworkBundle, SecurityBundle,
+ * DoctrineBundle, DoctrineMigrationsBundle, ApiPlatformBundle,
+ * ApiPlatformUtilsBundle and CollectionsBundle, nothing else. In particular
+ * no platform package that would collect the permission tags or map
+ * permissions to roles, so the tests prove the bundle stands on its own.
  *
  * - Doctrine: the connection comes from `DATABASE_URL`; the ORM maps no
  *   entities itself (`auto_mapping` off), the bundle prepends its own
  *   mapping and its migrations path.
+ * - API Platform below {@see self::API_PREFIX}: no `api_platform.mapping.paths`,
+ *   and the project directory ({@see self::getProjectDir()}) holds none of
+ *   API Platform's default resource directories, so a resource of the
+ *   bundle is found only when the bundle registers it itself.
+ * - dmstr/api-platform-utils-bundle with the insecure test key
+ *   {@see self::INSECURE_TEST_KEY}; its discovery filter and the OpenAPI
+ *   document cache keep their defaults (on, lifetime above 0), so the
+ *   invalidator really drops cached documents. Tests reach it through the
+ *   public alias {@see OpenApiDocumentInvalidatorInterface}
+ *   ({@see self::process()}).
+ * - Security: one stateless firewall on {@see self::API_PREFIX} with
+ *   {@see TestHeaderAuthenticator} (header `X-Test-User`; without it the
+ *   request is anonymous) and {@see TestPermissionVoter}, which grants the
+ *   bundle's permissions listed in the header `X-Test-Permissions`. No
+ *   roles, no `access_control`: the operations check their permissions
+ *   themselves. The access decision manager is affirmative and denies when
+ *   every voter abstains (fail-closed).
  * - Permissions: {@see self::process()} collects the `permission` attribute
  *   of every {@see CollectionsBundle::PERMISSION_TAG} tag into the sorted
  *   parameter {@see self::PERMISSIONS_REGISTERED_PARAMETER}, as a host's
  *   permission registry would. The tagged services are private and unused,
  *   so the compiled container drops them and their tags; the parameter
  *   stays.
- * - Cache and log below `var/` of the repository root.
+ * - Project, cache, log and config directories below the system's temp
+ *   directory ({@see self::tmpDir()}), one per environment.
  */
 final class TestKernel extends Kernel implements CompilerPassInterface
 {
@@ -40,27 +64,46 @@ final class TestKernel extends Kernel implements CompilerPassInterface
 
     public const string PERMISSIONS_REGISTERED_PARAMETER = 'test.permissions.registered';
 
+    public const string API_PREFIX = '/api';
+
+    /**
+     * Publicly known, insecure credential key (32 raw bytes, as a host
+     * passes `%env(base64:CREDENTIALS_ENCRYPTION_KEY)%`), required by
+     * dmstr/api-platform-utils-bundle; for the tests only.
+     */
+    public const string INSECURE_TEST_KEY = 'collections-insecure-test-key-32';
+
     public function registerBundles(): iterable
     {
         yield new FrameworkBundle();
+        yield new SecurityBundle();
         yield new DoctrineBundle();
         yield new DoctrineMigrationsBundle();
+        yield new ApiPlatformBundle();
+        yield new ApiPlatformUtilsBundle();
         yield new CollectionsBundle();
     }
 
+    /**
+     * A host project directory outside the bundle, without `src/Entity`,
+     * `src/ApiResource` or `config/api_platform`. Were it the repository
+     * root, API Platform's default `<project_dir>/src/Entity` would be the
+     * bundle's entity directory, and the API tests would pass even if the
+     * bundle did not register its resources itself.
+     */
     public function getProjectDir(): string
     {
-        return \dirname(__DIR__, 2);
+        return self::tmpDir().'/'.$this->environment;
     }
 
     public function getCacheDir(): string
     {
-        return $this->getProjectDir().'/var/cache/'.$this->environment;
+        return self::tmpDir().'/'.$this->environment.'/cache';
     }
 
     public function getLogDir(): string
     {
-        return $this->getProjectDir().'/var/log';
+        return self::tmpDir().'/'.$this->environment.'/log';
     }
 
     public function process(ContainerBuilder $container): void
@@ -76,6 +119,15 @@ final class TestKernel extends Kernel implements CompilerPassInterface
         $registered = array_keys($registered);
         sort($registered);
         $container->setParameter(self::PERMISSIONS_REGISTERED_PARAMETER, $registered);
+
+        // Private in the utils bundle and unused until the bundle calls it;
+        // public, so that tests get the real service and it is not removed.
+        $container->getAlias(OpenApiDocumentInvalidatorInterface::class)->setPublic(true);
+    }
+
+    private static function tmpDir(): string
+    {
+        return sys_get_temp_dir().'/dmstr-collections-bundle-tests';
     }
 
     /**
@@ -85,7 +137,7 @@ final class TestKernel extends Kernel implements CompilerPassInterface
      */
     private function getConfigDir(): string
     {
-        return $this->getProjectDir().'/var/config';
+        return self::tmpDir().'/'.$this->environment.'/config';
     }
 
     private function configureContainer(ContainerConfigurator $container): void
@@ -96,6 +148,28 @@ final class TestKernel extends Kernel implements CompilerPassInterface
             'http_method_override' => false,
             'handle_all_throwables' => true,
             'php_errors' => ['log' => true],
+            'router' => ['default_uri' => 'http://localhost'],
+            'property_info' => ['with_constructor_extractor' => true],
+        ]);
+
+        $container->extension('security', [
+            'providers' => [
+                // The authenticator builds its users itself.
+                'test_users' => ['memory' => ['users' => []]],
+            ],
+            'access_decision_manager' => [
+                'strategy' => 'affirmative',
+                'allow_if_all_abstain' => false,
+            ],
+            'firewalls' => [
+                'api' => [
+                    'pattern' => '^'.self::API_PREFIX,
+                    'stateless' => true,
+                    'provider' => 'test_users',
+                    'custom_authenticators' => [TestHeaderAuthenticator::class],
+                    'entry_point' => TestHeaderAuthenticator::class,
+                ],
+            ],
         ]);
 
         $container->extension('doctrine', [
@@ -121,5 +195,39 @@ final class TestKernel extends Kernel implements CompilerPassInterface
                 'table_storage' => ['table_name' => 'doctrine_migration_versions'],
             ],
         ]);
+
+        $container->extension('api_platform', [
+            'title' => 'collections-bundle tests',
+            'docs_formats' => [
+                'jsonld' => ['application/ld+json'],
+                'jsonopenapi' => ['application/vnd.openapi+json'],
+            ],
+            'defaults' => [
+                'stateless' => true,
+            ],
+            'serializer' => ['hydra_prefix' => true],
+            'enable_swagger_ui' => false,
+            'enable_re_doc' => false,
+        ]);
+
+        $container->extension('dmstr_api_platform_utils', [
+            'credential_encryption' => [
+                'key' => self::INSECURE_TEST_KEY,
+            ],
+        ]);
+
+        $services = $container->services()
+            ->defaults()
+            ->autowire()
+            ->autoconfigure();
+
+        $services->set(TestHeaderAuthenticator::class);
+        // Autoconfiguration adds the `security.voter` tag.
+        $services->set(TestPermissionVoter::class);
+    }
+
+    private function configureRoutes(RoutingConfigurator $routes): void
+    {
+        $routes->import('.', 'api_platform')->prefix(self::API_PREFIX);
     }
 }

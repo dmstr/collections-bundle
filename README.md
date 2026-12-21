@@ -9,17 +9,27 @@ Symfony bundle for structured content. A collection is a named set of content ad
 - [Installation](#installation)
 - [Tables](#tables)
 - [Permissions](#permissions)
+- [Items API](#items-api)
+- [Errors](#errors)
+- [Publishing a schema version](#publishing-a-schema-version)
+- [OpenAPI document](#openapi-document)
+- [Limits and known limitations](#limits-and-known-limitations)
 - [Development and tests](#development-and-tests)
 - [License](#license)
 
 ## Status
 
-Version 0.1.0 contains the data model and its migration only: the entities `ContentCollection`, `SchemaVersion` and `Item`, the migration of their tables and the permissions. There is no API, no console command and no validation of item data against a schema yet; those follow in later releases.
+Version 0.1.0 contains the data model and its migration: the entities `ContentCollection`, `SchemaVersion` and `Item`, the migration of their tables and the permissions.
+
+The next release adds the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, and concrete OpenAPI paths per collection. Collections and schema versions are still managed in PHP only: there is no REST operation and no console command for them yet.
 
 ## Requirements
 
-- PHP 8.5
-- Symfony 7.4
+- PHP 8.5 with the extension `sodium` (required by `dmstr/api-platform-utils-bundle` for its credential encryption)
+- Symfony 7.4 with SecurityBundle; the components `serializer`, `validator`, `property-access` and `expression-language` are required. `expression-language` is not optional: API Platform evaluates the `security` expressions of the item operations with it, and without it those operations vanish from the OpenAPI document.
+- API Platform `^4.4.8`
+- `dmstr/api-platform-utils-bundle` `^0.11.1 || ^0.12.0`: the bundle uses its OpenAPI document invalidation, which is released in 0.12.0. There is no release 0.11.1; the alternative only keeps the constraint resolvable in a project that installs a development branch of the utils-bundle under the alias `0.11.1`. It will be narrowed to `^0.12.0`.
+- `opis/json-schema` `^2.6` for the validation of item data
 - Doctrine ORM 3, DBAL 3, DoctrineBundle and DoctrineMigrationsBundle
 - PostgreSQL 16 or 17 (the bundle stores JSONB and is tested on both majors)
 
@@ -29,20 +39,33 @@ Version 0.1.0 contains the data model and its migration only: the entities `Cont
 composer require dmstr/collections-bundle
 ```
 
-Register the bundle in `config/bundles.php`:
+Register the bundle in `config/bundles.php`, together with API Platform and the utils-bundle if the application does not have them yet:
 
 ```php
 return [
     // ...
+    ApiPlatform\Symfony\Bundle\ApiPlatformBundle::class => ['all' => true],
+    Dmstr\ApiPlatformUtils\ApiPlatformUtilsBundle::class => ['all' => true],
     Dmstr\Collections\CollectionsBundle::class => ['all' => true],
 ];
 ```
 
-The bundle prepends its configuration, so there is nothing to add by hand: the Doctrine ORM mapping `Collections` (attributes in `src/Entity`, prefix `Dmstr\Collections\Entity`) and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
+The utils-bundle needs a credential encryption key (`dmstr_api_platform_utils.credential_encryption.key`, 32 raw bytes); see its README.
+
+The bundle prepends its Doctrine configuration, so there is nothing to add by hand: the ORM mapping `Collections` (attributes in `./src/Entity`, prefix `Dmstr\Collections\Entity`) and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
 
 ```bash
 bin/console doctrine:migrations:migrate
 ```
+
+The resource `Item` is registered by the bundle itself; the application only has to import the API Platform routes as usual. The examples below assume the common prefix `/api`:
+
+```php
+// config/routes.php
+$routes->import('.', 'api_platform')->prefix('/api');
+```
+
+The host application also has to provide a firewall in front of the API and a voter that decides the bundle's permissions (see [Permissions](#permissions)).
 
 ## Tables
 
@@ -58,16 +81,193 @@ The entity is called `ContentCollection` rather than `Collection` to avoid confu
 
 ## Permissions
 
-The bundle checks four permissions, defined in `Dmstr\Collections\Security\CollectionsPermissions`:
+The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPermissions`:
 
-| Permission | Allows |
+| Permission | Allows | Checked |
+|---|---|---|
+| `collections:schema_write` | create collections and change the draft schema of a collection | not yet: there is no REST operation for collections and schemas |
+| `collections:schema_publish` | publish a draft schema version | not yet: `SchemaVersionPublisher` is a service without a REST operation and checks no permission; the caller is responsible |
+| `collections:item_read` | read the items of a collection | `GET /api/collections/{slug}/items` and `GET /api/collections/{slug}/items/{id}` |
+| `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items` (create is the only write operation so far) |
+
+The permissions are abstract: the bundle grants none of them to any role and ships no voter. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter. The operations check them with `is_granted('collections:item_read')` and `is_granted('collections:item_write')`; a voter that abstains means access denied unless the application's access decision strategy says otherwise. An anonymous request gets the firewall's answer (usually 401), an authenticated one without the permission 403.
+
+## Items API
+
+An item lives below the slug of its collection. All three operations are served by the resource `Item`:
+
+| Method and path | Operation name | Permission | Answer |
+|---|---|---|---|
+| `GET /api/collections/{slug}/items/{id}` | `collections_item_get` | `collections:item_read` | 200 with the item |
+| `GET /api/collections/{slug}/items` | `collections_item_list` | `collections:item_read` | 200 with the items of the collection, oldest first, paginated by API Platform's pagination settings |
+| `POST /api/collections/{slug}/items` | `collections_item_create` | `collections:item_write` | 201 with the new item |
+
+The name `collections_item_get` is stable: API Platform builds the IRI of an item (`/api/collections/{slug}/items/{id}`) from this operation, so references to items depend on it.
+
+The slug and the id are looked up together: an id that belongs to another collection, an unknown slug, an id that is not a UUID and a partial UUID all answer 404. Only complete UUIDs are accepted, so an item can never be reached through the slug of a collection it does not belong to. The list of an unknown slug is 404 too, not an empty list, so a client can tell a missing collection from an empty one.
+
+### Envelope
+
+An item is returned as an envelope of three fields besides the JSON-LD keys:
+
+- `id`: the UUID of the item;
+- `schemaVersion`: the number of the schema version the data belongs to (an integer within the collection, not the UUID of the version);
+- `data`: the content, as stored.
+
+```http
+GET /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
+Accept: application/ld+json
+```
+
+```json
+{
+    "@context": "/api/contexts/Item",
+    "@id": "/api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10",
+    "@type": "Item",
+    "id": "0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10",
+    "schemaVersion": 1,
+    "data": {
+        "title": "Chair",
+        "price": 12.5
+    }
+}
+```
+
+An item keeps the schema version it was created on. When a newer version is published, existing items are not migrated; `schemaVersion` tells a client which schema the data follows.
+
+### Creating an item
+
+The request body is an object with the single key `data`, whose value is an object:
+
+```http
+POST /api/collections/products/items
+Content-Type: application/ld+json
+Accept: application/ld+json
+
+{"data": {"title": "Table", "price": 49}}
+```
+
+The bundle validates `data` against the newest published schema version of the collection and stores the item on that version; the answer is 201 with the envelope. Drafts never count. When the collection has no published version, the answer is 422, because there is nothing to validate against.
+
+## Errors
+
+| Status | Cause |
 |---|---|
-| `collections:schema_write` | create collections and change the draft schema of a collection |
-| `collections:schema_publish` | publish a draft schema version |
-| `collections:item_read` | read the items of a collection |
-| `collections:item_write` | create, update and delete the items of a collection |
+| 400 | the body is not valid JSON, is nested too deep, or is not an object with exactly the key `data` whose value is an object |
+| 401 / 403 | not logged in / logged in without the permission |
+| 404 | unknown slug, unknown or foreign id, id that is not a complete UUID |
+| 413 | the body is larger than 64 KiB |
+| 422 | the collection has no published schema version, its schema cannot be applied, or `data` does not match the schema |
 
-The permissions are abstract: the bundle grants none of them to any role. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter.
+When `data` does not match, the answer is an API Platform validation error with one violation per mismatch (at most 20). `propertyPath` is a JSON pointer into the request body starting at `data`: `data` is the data itself, `data/title` its property `title`, `data/tags/0` the first element of `tags`; `~` and `/` inside a key are escaped as `~0` and `~1` (RFC 6901). A pointer instead of the dotted path Symfony uses for objects is chosen because the data is free JSON, whose keys may contain dots. For a schema that requires `title` as string and `price` as number, `{"data": {"title": 5, "price": "cheap"}}` gives (abridged):
+
+```json
+{
+    "@type": "ConstraintViolation",
+    "status": 422,
+    "violations": [
+        {
+            "propertyPath": "data/price",
+            "message": "The data (string) must match the type: number",
+            "code": null
+        },
+        {
+            "propertyPath": "data/title",
+            "message": "The data (integer) must match the type: string",
+            "code": null
+        }
+    ]
+}
+```
+
+The messages describe the data only; error answers never name classes, queries or files. The other 422 cases (no published version, schema not applicable) are plain errors without `violations`.
+
+## Publishing a schema version
+
+Collections and schema versions are created with Doctrine; publishing goes through the service `Dmstr\Collections\Publish\SchemaVersionPublisher`, because it checks the schema, locks the version and refreshes the API documentation. In this release there is no REST operation for it, and the service checks no permission: whoever calls it decides who may publish.
+
+```php
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Publish\PublishRefusedException;
+use Dmstr\Collections\Publish\SchemaVersionPublisher;
+
+$collection = new ContentCollection('products', 'Products');
+$version = new SchemaVersion($collection, 1, [
+    'type' => 'object',
+    'properties' => [
+        'title' => ['type' => 'string'],
+        'price' => ['type' => 'number'],
+    ],
+    'required' => ['title'],
+]);
+$entityManager->persist($collection);
+$entityManager->persist($version);
+$entityManager->flush(); // publishing needs a stored version
+
+try {
+    $publisher->publish($version); // SchemaVersionPublisher from the container
+} catch (PublishRefusedException $e) {
+    // Nothing was written. $e->getMessage() names the version number and,
+    // for a refused part of the schema, its JSON pointer ($e->getPointer()),
+    // never the refused value, so it may be shown to a client.
+}
+```
+
+`publish()` refuses, before anything is written:
+
+- a version that is not stored yet (persisted but not flushed, or new);
+- a version that is published already, also when only its schema was changed in memory;
+- a schema larger than 64 KiB as JSON or nested deeper than 32 objects and arrays (the root counts as one);
+- a `$ref` that is not `#` or `#/<JSON pointer>`, or that points to no part of the schema itself: URLs, files, relative URIs and anchor references (`#name`) are refused, so validation never loads anything from outside;
+- the keywords `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` and `$recursiveAnchor` anywhere in the schema, because they can change where a reference resolves; refusing them is simpler to get right than checking base-URI changes, and internal references work with JSON pointers alone. The check does not know where a key stands, so a property named like one of these keywords is refused as well;
+- a schema whose root `opis/json-schema` cannot compile;
+- a version that another process published or whose stored schema changed since it was loaded (the row is locked with `SELECT ... FOR UPDATE` and reread).
+
+On success the status is written in a transaction, the entity manager is flushed and the transaction committed; only then the cached OpenAPI documents are invalidated, so the next document shows the new schema (see [OpenAPI document](#openapi-document)). Two consequences for the caller:
+
+- The flush writes every pending change the entity manager holds, not only the status.
+- Call `publish()` outside a transaction of your own. Inside one, its commit is only a savepoint, and the documentation would be invalidated before the data is visible to other processes.
+
+### Published versions are immutable
+
+A published version is never changed, because items were validated against it and the documentation describes it. A new structure is a new version. The entity listener `Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard` refuses every flush that changes the `schema` or the `status` of a published version with a `PublishedSchemaVersionChangedException`, which aborts the flush. It guards writes through the ORM only: DQL `UPDATE` statements and SQL bypass it.
+
+## OpenAPI document
+
+The resource `Item` appears in the OpenAPI document with generic paths, `/api/collections/{slug}/items` and `/api/collections/{slug}/items/{id}`, whose `data` is free JSON. The decorator `Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory` adds, for every collection with a published version, concrete paths with the collection's schema:
+
+| Path | Method | operationId |
+|---|---|---|
+| `/api/collections/<slug>/items` | `GET` | `collections_<name>_item_list` |
+| `/api/collections/<slug>/items` | `POST` | `collections_<name>_item_create` |
+| `/api/collections/<slug>/items/{id}` | `GET` | `collections_<name>_item_get` |
+
+`<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over unchanged (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything.
+
+Both kinds of path exist side by side for different readers. The generic paths are the real API Platform operations, valid for every collection, also one created after the document was built. The concrete paths give a client or code generator a typed operation per collection. The routing is the same: a concrete path is served by the generic route. A collection is left out when its slug is not a plain path segment (`A-Z a-z 0-9 . _ ~ -`), when its published schema breaks the publishing rules (written past the publisher), or when the concrete path already exists in the document.
+
+Visibility: the utils-bundle filters the document by the caller's rights. The generic paths are shown only to callers with the permission of the operation. The concrete paths map to no API Platform operation, so the filter decides them by the firewall and `access_control` of the documentation alone: every caller who may read the documentation sees them, and with them the names and schemas of all published collections, also without `collections:item_read`. Calling them still requires the permission, because they are served by the generic operations. Rights per collection are planned for a later release.
+
+### Cache and invalidation
+
+The decorator reads the database at every build of the document. It decorates `api_platform.openapi.factory` at priority 0, inside the document cache of the utils-bundle's `SecurityFilteredOpenApiFactory` (priority -1000, outermost), so the concrete paths are part of the cached document and the database is not read per request. `SchemaVersionPublisher` invalidates that cache after its commit. This needs the defaults of the utils-bundle in the consuming project:
+
+- `dmstr_api_platform_utils.openapi.cache_lifetime` greater than 0, and
+- `dmstr_api_platform_utils.discovery.filter_operations_by_security` set to `true`.
+
+With either changed there is no document cache: `invalidate()` does nothing, and every request builds a fresh document, which is current but reads the database each time. With a configured pool that is not tag-aware, `invalidate()` throws after the status has been committed, and the old document lives until it expires. A status written past the publisher (DQL, SQL, a plain flush) leaves the cached document stale until it expires or the next publish. A document rebuilt by a concurrent request during the invalidation can be stored as an old entry; this is a documented limit of the utils-bundle.
+
+## Limits and known limitations
+
+- Request body of `POST`: at most 64 KiB (413) and at most 32 nested objects and arrays, the envelope `{"data": ...}` included (400).
+- Schema of a published version: at most 64 KiB as JSON and 32 levels; only internal `$ref`; see [Publishing](#publishing-a-schema-version).
+- At most 20 violations are reported per request.
+- Validation uses standard JSON Schema only: the extensions of `opis/json-schema` (filters, mappers, templates, globals, slots, pragmas, `$data`, defaults that write into the data) are switched off, and nothing is loaded from outside.
+- `opis/json-schema` compiles subschemas lazily, when validation first reaches them. Publishing compiles only the root, so a malformed subschema deeper down passes publishing and shows up as 422 when an item reaches it.
+- An empty JSON object in stored data comes back as `[]`: Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way. The OpenAPI document keeps `{}` in schemas.
+- Only create is a write operation; there is no update or delete of items over REST yet, and `collections:schema_write` and `collections:schema_publish` are not checked anywhere in this release.
+- The guard of published versions does not see DQL `UPDATE` or SQL.
 
 ## Development and tests
 
@@ -87,15 +287,17 @@ vendor/bin/phpunit --testsuite unit
 vendor/bin/phpunit --testsuite integration
 ```
 
-The suite `unit` needs no database. The suite `integration` boots a test kernel, runs the bundle migration (up, down to the first version, up again) and compares the ORM mapping with the migrated schema. It reads the server from `DATABASE_URL`; override it for another server or major version:
+The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, publishing and OpenAPI tests. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resource only because the bundle registers it. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the bundle permissions the user holds, comma-separated; a fail-closed test voter grants exactly those.
+
+The kernel reads the server from `DATABASE_URL`; override it for another server or major version:
 
 ```bash
 DATABASE_URL='postgresql://app:app@127.0.0.1:5432/collections_test?serverVersion=16&charset=utf8' \
     vendor/bin/phpunit
 ```
 
-The package ships no `composer.lock`, so `composer install` resolves the highest versions the constraints allow. The workflow `Tests` runs both suites on PostgreSQL 16 and 17 and first checks that each job really talks to the major version it names (`.github/scripts/check-postgres-major.php`, runnable locally with `DATABASE_URL` and `POSTGRES_MAJOR` set).
+The package ships no `composer.lock`, so `composer install` resolves the highest versions the constraints allow, as a new installation gets; the utils-bundle is installed from Packagist. The workflow `Tests` runs both suites on PostgreSQL 16 and 17 and first checks that each job really talks to the major version it names (`./.github/scripts/check-postgres-major.php`, runnable locally with `DATABASE_URL` and `POSTGRES_MAJOR` set).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](./LICENSE).
