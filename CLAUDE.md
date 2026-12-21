@@ -4,7 +4,7 @@
 
 This is a public open-source package maintained under github.com/dmstr.
 
-Symfony bundle for structured content: collections (`ContentCollection`) with versioned JSON schemas (`SchemaVersion`, draft or published) and items (`Item`) whose data belongs to one schema version and is stored as PostgreSQL JSONB. Version 0.1.0 holds the data model, its migration and the permissions. The unreleased branch adds the API Platform resource `Item` (read, list, create below `/collections/{slug}/items`), validation of item data with `opis/json-schema`, the service `SchemaVersionPublisher`, the guard that keeps published versions immutable and concrete OpenAPI paths per collection, and references from item data to entities and items (checked at save time, kept in the index table `collections_item_reference`). See `./README.md` for the concepts and the API.
+Symfony bundle for structured content: collections (`ContentCollection`) with versioned JSON schemas (`SchemaVersion`, draft or published) and items (`Item`) whose data belongs to one schema version and is stored as PostgreSQL JSONB. Version 0.1.0 introduced the data model, its migration and the permissions. Version 0.2.0 adds the API Platform resource `Item` (read, list, create below `/collections/{slug}/items`), validation of item data with `opis/json-schema`, the service `SchemaVersionPublisher`, the guard that keeps published versions immutable, concrete OpenAPI paths per collection, and references from item data to entities and items (checked at save time, kept in the index table `collections_item_reference`). See `./README.md` for the concepts and the API.
 
 ## Language and publicity
 

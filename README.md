@@ -20,9 +20,9 @@ Symfony bundle for structured content. A collection is a named set of content ad
 
 ## Status
 
-Version 0.1.0 contains the data model and its migration: the entities `ContentCollection`, `SchemaVersion` and `Item`, the migration of their tables and the permissions.
+Version 0.1.0 introduced the data model and its migration: the entities `ContentCollection`, `SchemaVersion` and `Item`, the migration of their tables and the permissions.
 
-The next release adds the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, and concrete OpenAPI paths per collection, and references from item data to entities and to items of other collections, checked at save time and kept in a reference index. Collections and schema versions are still managed in PHP only: there is no REST operation and no console command for them yet.
+Version 0.2.0 adds the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, concrete OpenAPI paths per collection, and references from item data to entities and to items of other collections, checked at save time and kept in a reference index. Collections and schema versions are still managed in PHP only: there is no REST operation and no console command for them yet.
 
 ## Requirements
 
