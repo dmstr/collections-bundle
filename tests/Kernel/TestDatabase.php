@@ -7,7 +7,11 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Kernel;
 
 use Doctrine\DBAL\Connection;
+use Dmstr\Collections\Tests\Fixtures\Entity\Gadget;
+use Dmstr\Collections\Tests\Fixtures\Entity\Pairing;
+use Dmstr\Collections\Tests\Fixtures\Entity\Widget;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Tools\SchemaTool;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -21,7 +25,9 @@ use Symfony\Component\HttpKernel\KernelInterface;
  * running the registered migrations (`doctrine:migrations:migrate`), i.e.
  * the bundle's `Dmstr\Collections\Migrations\*`; already executed
  * migrations are skipped, so a database reused between runs stays valid.
- * {@see self::recreateSchema()} empties the database completely.
+ * Afterwards it creates the tables of the test fixtures
+ * ({@see self::FIXTURE_CLASSES}) with the ORM schema tool, again only when
+ * missing. {@see self::recreateSchema()} empties the database completely.
  *
  *     protected function setUp(): void
  *     {
@@ -32,9 +38,28 @@ final class TestDatabase
 {
     /** The bundle's tables, children before parents ({@see self::purge()} deletes in this order). */
     public const array TABLES = [
+        'collections_item_reference',
         'collections_item',
         'collections_schema_version',
         'collections_collection',
+    ];
+
+    /**
+     * The test fixtures ({@see TestKernel::FIXTURE_ENTITY_DIR}); not the
+     * bundle's, so not created by its migrations but by
+     * {@see self::migrate()} through the ORM schema tool.
+     */
+    public const array FIXTURE_CLASSES = [
+        Widget::class,
+        Gadget::class,
+        Pairing::class,
+    ];
+
+    /** The tables of {@see self::FIXTURE_CLASSES}, emptied by {@see self::purge()}. */
+    public const array FIXTURE_TABLES = [
+        'fixture_widget',
+        'fixture_gadget',
+        'fixture_pairing',
     ];
 
     private static bool $migrated = false;
@@ -46,7 +71,25 @@ final class TestDatabase
         }
 
         self::run($kernel);
+        self::createFixtureTables($kernel);
         self::$migrated = true;
+    }
+
+    /** Creates the tables of {@see self::FIXTURE_CLASSES} that do not exist yet. */
+    private static function createFixtureTables(KernelInterface $kernel): void
+    {
+        $entityManager = self::entityManager($kernel);
+        $schemaManager = $entityManager->getConnection()->createSchemaManager();
+        $missing = [];
+        foreach (self::FIXTURE_CLASSES as $class) {
+            $metadata = $entityManager->getClassMetadata($class);
+            if (!$schemaManager->tablesExist([$metadata->getTableName()])) {
+                $missing[] = $metadata;
+            }
+        }
+        if ([] !== $missing) {
+            (new SchemaTool($entityManager))->createSchema($missing);
+        }
     }
 
     /**
@@ -102,11 +145,14 @@ final class TestDatabase
         self::$migrated = false;
     }
 
-    /** Deletes every row of {@see self::TABLES}, children first; missing tables are skipped. */
+    /**
+     * Deletes every row of {@see self::TABLES}, children first, and of the
+     * fixture tables; missing tables are skipped.
+     */
     public static function purge(Connection $connection): void
     {
         $schemaManager = $connection->createSchemaManager();
-        foreach (self::TABLES as $table) {
+        foreach ([...self::TABLES, ...self::FIXTURE_TABLES] as $table) {
             if ($schemaManager->tablesExist([$table])) {
                 $connection->createQueryBuilder()->delete($table)->executeStatement();
             }

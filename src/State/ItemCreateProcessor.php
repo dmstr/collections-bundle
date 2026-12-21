@@ -11,11 +11,8 @@ use ApiPlatform\State\ProcessorInterface;
 use ApiPlatform\Validator\Exception\ValidationException;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
-use Dmstr\Collections\Schema\PublishedSchemaVersions;
-use Dmstr\Collections\Validation\ItemDataValidator;
-use Dmstr\Collections\Validation\SchemaNotApplicableException;
-use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\Persistence\ManagerRegistry;
+use Dmstr\Collections\Item\ItemWriteRefusedException;
+use Dmstr\Collections\Item\ItemWriter;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -35,14 +32,17 @@ use Symfony\Component\Validator\ConstraintViolationList;
  *    and arrays (the envelope counts as one); deeper or invalid JSON is 400;
  *  - the body must be an object with exactly the key `data`, whose value is
  *    an object; anything else is 400.
- * The data is validated against the newest published schema version of the
- * collection ({@see PublishedSchemaVersions::latestFor()}), and the item is
- * stored on that version. Without a published version, or with a schema
- * that cannot be applied, the answer is 422 with a plain message; data that
- * does not match is 422 with one violation per mismatch, its
+ * Validating and storing are left to the {@see ItemWriter}: the data is
+ * validated against the newest published schema version of the collection
+ * ({@see \Dmstr\Collections\Schema\PublishedSchemaVersions::latestFor()}),
+ * and the item is stored on that version; then its reference fields are
+ * checked and its reference index is written. Without a published version, or
+ * with a schema that cannot be applied, the answer is 422 with a plain
+ * message; data that does not match is 422 with one violation per mismatch, its
  * `propertyPath` the path inside the data (`data/title`, see
- * {@see \Dmstr\Collections\Validation\ItemDataViolation}). Messages never
- * name classes, queries or files.
+ * {@see \Dmstr\Collections\Validation\ItemDataViolation}); a refused
+ * reference is a violation of the same form, at the path of the value
+ * (`data/related/2`). Messages never name classes, queries or files.
  *
  * @implements ProcessorInterface<mixed, Item>
  */
@@ -58,9 +58,7 @@ final class ItemCreateProcessor implements ProcessorInterface
     public const int MAX_DEPTH = 32;
 
     public function __construct(
-        private readonly ManagerRegistry $registry,
-        private readonly PublishedSchemaVersions $publishedSchemaVersions,
-        private readonly ItemDataValidator $validator,
+        private readonly ItemWriter $writer,
     ) {
     }
 
@@ -76,46 +74,29 @@ final class ItemCreateProcessor implements ProcessorInterface
         if (!$request instanceof Request) {
             throw new \LogicException('Creating an item needs the HTTP request.');
         }
-        [$itemData, $itemValue] = self::decodeBody($request);
-
-        $version = $this->publishedSchemaVersions->latestFor($collection);
-        if (null === $version) {
-            throw new UnprocessableEntityHttpException('The collection has no published schema version.');
-        }
+        $itemData = self::decodeBody($request);
 
         try {
-            $violations = $this->validator->validate($itemValue, $version);
-        } catch (SchemaNotApplicableException $e) {
-            throw new UnprocessableEntityHttpException($e->getMessage());
-        }
+            return $this->writer->create($collection, $itemData);
+        } catch (ItemWriteRefusedException $e) {
+            if (!$e->hasViolations()) {
+                throw new UnprocessableEntityHttpException($e->getMessage());
+            }
 
-        if ([] !== $violations) {
             $list = new ConstraintViolationList();
-            foreach ($violations as $violation) {
+            foreach ($e->violations as $violation) {
                 $list->add(new ConstraintViolation($violation->message, null, [], null, $violation->path, null));
             }
             throw new ValidationException($list);
         }
-
-        $item = new Item($collection, $version, $itemData);
-        $entityManager = $this->registry->getManagerForClass(Item::class);
-        if (!$entityManager instanceof EntityManagerInterface) {
-            throw new \LogicException('No Doctrine ORM entity manager manages '.Item::class.'.');
-        }
-        $entityManager->persist($item);
-        $entityManager->flush();
-
-        return $item;
     }
 
     /**
-     * Returns the data of the body twice: as PHP array (to store) and as
-     * JSON value with objects (to validate, since only the latter tells an
-     * empty object from an empty array).
-     *
-     * @return array{array<mixed>, object}
+     * Returns the data of the body as JSON value with objects, the form
+     * {@see ItemWriter::create()} takes (only it tells an empty object from
+     * an empty array).
      */
-    private static function decodeBody(Request $request): array
+    private static function decodeBody(Request $request): \stdClass
     {
         $stream = $request->getContent(true);
         $body = stream_get_contents($stream, self::MAX_BODY_BYTES + 1);
@@ -139,10 +120,6 @@ final class ItemCreateProcessor implements ProcessorInterface
             throw new BadRequestHttpException('The request body must be an object with the single key "data", whose value is an object.');
         }
 
-        // Cannot fail: the same body decoded above within the same depth.
-        $array = json_decode($body, true, self::MAX_DEPTH + 1, \JSON_THROW_ON_ERROR);
-        \assert(\is_array($array) && \is_array($array['data'] ?? null));
-
-        return [$array['data'], $value->data];
+        return $value->data;
     }
 }

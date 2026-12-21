@@ -7,13 +7,14 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Integration;
 
 use Dmstr\Collections\Migrations\Version20261221120000;
+use Dmstr\Collections\Migrations\Version20261221130000;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
 /**
- * The bundle migration runs on an empty database, down to the first version
+ * The bundle migrations run on an empty database, down to the first version
  * and up again.
  */
 #[Group('database')]
@@ -47,11 +48,12 @@ final class MigrationTest extends KernelTestCase
         return array_values(array_filter(TestDatabase::TABLES, static fn (string $table): bool => \in_array($table, $existing, true)));
     }
 
+    /** Every migration of the bundle is executed. */
     private function isExecuted(Connection $connection): bool
     {
-        return 1 === (int) $connection->fetchOne(
-            'SELECT count(*) FROM doctrine_migration_versions WHERE version = ?',
-            [Version20261221120000::class],
+        return 2 === (int) $connection->fetchOne(
+            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?)',
+            [Version20261221120000::class, Version20261221130000::class],
         );
     }
 }

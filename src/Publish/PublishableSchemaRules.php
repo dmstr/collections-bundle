@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Publish;
 
+use Dmstr\Collections\Reference\ReferenceSchemaWalker;
+
 /**
  * The structural rules a JSON schema must meet to be published, checked
  * before anything is written. Shared by {@see SchemaVersionPublisher} and
@@ -31,6 +33,11 @@ namespace Dmstr\Collections\Publish;
  * `properties` or inside `const`, `default` or `examples`. That is strict on
  * purpose; such names are refused rather than guessed about.
  *
+ * - Reference fields (`format: iri-reference` with `x-resource` or
+ *   `x-collection`) are well-formed and stand only where
+ *   {@see ReferenceSchemaWalker} supports them; the first problem of its
+ *   scan is the refusal.
+ *
  * Refusals name only the JSON pointer of the refused part, never its value.
  */
 final class PublishableSchemaRules
@@ -52,11 +59,12 @@ final class PublishableSchemaRules
     ];
 
     /**
-     * @param array<mixed> $schema the schema as stored (decoded JSON as PHP arrays)
+     * @param array<mixed>               $schema the schema as stored (decoded JSON as PHP arrays)
+     * @param ReferenceSchemaWalker|null $walker the walker of the container; a new one when null (it is stateless)
      *
      * @throws PublishRefusedException
      */
-    public static function assertPublishable(array $schema): void
+    public static function assertPublishable(array $schema, ?ReferenceSchemaWalker $walker = null): void
     {
         /** @var array<string, string> $references pointer of the `$ref` key => its value */
         $references = [];
@@ -76,6 +84,11 @@ final class PublishableSchemaRules
             if (!self::resolves($schema, $reference)) {
                 throw PublishRefusedException::unresolvedReference($pointer);
             }
+        }
+
+        $scan = ($walker ?? new ReferenceSchemaWalker())->scan($schema);
+        if ($scan->hasProblems()) {
+            throw PublishRefusedException::invalidReferenceField($scan->problems[0], $scan->problemPointers[0]);
         }
     }
 

@@ -29,13 +29,18 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  * no platform package that would collect the permission tags or map
  * permissions to roles, so the tests prove the bundle stands on its own.
  *
- * - Doctrine: the connection comes from `DATABASE_URL`; the ORM maps no
- *   entities itself (`auto_mapping` off), the bundle prepends its own
- *   mapping and its migrations path.
- * - API Platform below {@see self::API_PREFIX}: no `api_platform.mapping.paths`,
- *   and the project directory ({@see self::getProjectDir()}) holds none of
- *   API Platform's default resource directories, so a resource of the
- *   bundle is found only when the bundle registers it itself.
+ * - Doctrine: the connection comes from `DATABASE_URL`; `auto_mapping` is
+ *   off and the kernel maps only the test fixtures, the bundle prepends its
+ *   own mapping and its migrations path.
+ * - API Platform below {@see self::API_PREFIX}: `api_platform.mapping.paths`
+ *   holds only the test fixtures ({@see self::FIXTURE_ENTITY_DIR}), and the
+ *   project directory ({@see self::getProjectDir()}) holds none of API
+ *   Platform's default resource directories, so a resource of the bundle is
+ *   found only when the bundle registers it itself.
+ * - Test fixtures: `Widget`, `Gadget` and `Pairing` in
+ *   {@see self::FIXTURE_ENTITY_DIR}, mapped for Doctrine and API Platform
+ *   here only (tables `fixture_*`, created by {@see TestDatabase}), as
+ *   reference targets of other resources.
  * - dmstr/api-platform-utils-bundle with the insecure test key
  *   {@see self::INSECURE_TEST_KEY}; its discovery filter and the OpenAPI
  *   document cache keep their defaults (on, lifetime above 0), so the
@@ -65,6 +70,11 @@ final class TestKernel extends Kernel implements CompilerPassInterface
     public const string PERMISSIONS_REGISTERED_PARAMETER = 'test.permissions.registered';
 
     public const string API_PREFIX = '/api';
+
+    /** Test-only resources and entities ({@see \Dmstr\Collections\Tests\Fixtures\Entity}), tables `fixture_*`. */
+    public const string FIXTURE_ENTITY_DIR = __DIR__.'/../Fixtures/Entity';
+
+    public const string FIXTURE_ENTITY_NAMESPACE = 'Dmstr\\Collections\\Tests\\Fixtures\\Entity';
 
     /**
      * Publicly known, insecure credential key (32 raw bytes, as a host
@@ -187,6 +197,15 @@ final class TestKernel extends Kernel implements CompilerPassInterface
                 'auto_mapping' => false,
                 'enable_native_lazy_objects' => true,
                 'naming_strategy' => 'doctrine.orm.naming_strategy.underscore_number_aware',
+                // Test-only reference targets, never the bundle's src/Entity.
+                'mappings' => [
+                    'CollectionsTestFixtures' => [
+                        'type' => 'attribute',
+                        'is_bundle' => false,
+                        'dir' => self::FIXTURE_ENTITY_DIR,
+                        'prefix' => self::FIXTURE_ENTITY_NAMESPACE,
+                    ],
+                ],
             ],
         ]);
 
@@ -208,6 +227,8 @@ final class TestKernel extends Kernel implements CompilerPassInterface
             'serializer' => ['hydra_prefix' => true],
             'enable_swagger_ui' => false,
             'enable_re_doc' => false,
+            // Only the test fixtures; the bundle registers `Item` itself.
+            'mapping' => ['paths' => [self::FIXTURE_ENTITY_DIR]],
         ]);
 
         $container->extension('dmstr_api_platform_utils', [
