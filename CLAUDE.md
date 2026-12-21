@@ -4,7 +4,7 @@
 
 This is a public open-source package maintained under github.com/dmstr.
 
-Symfony bundle for structured content: collections (`ContentCollection`) with versioned JSON schemas (`SchemaVersion`, draft or published) and items (`Item`) whose data belongs to one schema version and is stored as PostgreSQL JSONB. Version 0.1.0 holds the data model, its migration and the permissions; there is no API yet. See `README.md` for the concepts.
+Symfony bundle for structured content: collections (`ContentCollection`) with versioned JSON schemas (`SchemaVersion`, draft or published) and items (`Item`) whose data belongs to one schema version and is stored as PostgreSQL JSONB. Version 0.1.0 holds the data model, its migration and the permissions. The unreleased branch adds the API Platform resource `Item` (read, list, create below `/collections/{slug}/items`), validation of item data with `opis/json-schema`, the service `SchemaVersionPublisher`, the guard that keeps published versions immutable and concrete OpenAPI paths per collection. See `./README.md` for the concepts and the API.
 
 ## Language and publicity
 
@@ -12,8 +12,14 @@ Symfony bundle for structured content: collections (`ContentCollection`) with ve
 
 ## Layout
 
-- `src/CollectionsBundle.php`: the bundle (`AbstractBundle`); prepends the ORM mapping `Collections` and the migrations path, registers the permission tags.
-- `src/Entity/`: `ContentCollection`, `SchemaVersion`, `SchemaVersionStatus`, `Item`, `TimestampsTrait` (ORM attributes).
+- `src/CollectionsBundle.php`: the bundle (`AbstractBundle`); `prependExtension()` adds the ORM mapping `Collections` and the migrations path, `loadExtension()` registers the permission tags and every service of the bundle (no autowiring, no service discovery: each service is set with explicit arguments).
+- `src/Entity/`: `ContentCollection`, `SchemaVersion`, `SchemaVersionStatus`, `Item`, `TimestampsTrait` (ORM attributes); `Item` also carries the `#[ApiResource]` with its three operations.
+- `src/State/`: `ItemProvider` (slug and id together, pagination, the collection for POST) and `ItemCreateProcessor` (reads and limits the body, validates, stores).
+- `src/Schema/`: `PublishedSchemaVersions`, the one query for the newest published version; item creation, publishing and the OpenAPI decorator must agree on it, so do not query the current version elsewhere.
+- `src/Validation/`: `ItemDataValidator` (opis/json-schema, no external loading, no opis extensions), `ItemDataViolation` (JSON pointer below `data`), `SchemaNotApplicableException`.
+- `src/Publish/`: `SchemaVersionPublisher`, `PublishableSchemaRules` (size, depth, internal `$ref` only, refused keywords; shared with the OpenAPI decorator), `PublishRefusedException`.
+- `src/OpenApi/`: `CollectionItemsOpenApiFactory`, the decorator of `api_platform.openapi.factory` that adds the concrete paths per published collection.
+- `src/Doctrine/`: `PublishedSchemaVersionGuard` (`preUpdate` entity listener, registered through the tag `doctrine.orm.entity_listener`) and its exception.
 - `src/Security/CollectionsPermissions.php`: the permission names and the list `ALL`.
 - `migrations/`: namespace `Dmstr\Collections\Migrations`, one class per schema change.
 - `tests/Unit` (suite `unit`, no database) and `tests/Integration` (suite `integration`, test kernel and PostgreSQL; database tests in the group `database`), configured in `phpunit.dist.xml`.
@@ -39,9 +45,26 @@ The bundle supports PostgreSQL 16 and 17 only, and must run on both.
 
 The permissions in `CollectionsPermissions` are abstract: the bundle grants no roles and ships no voter. Each permission is announced at the container tag `za7_core.permission` with the attribute `permission`; the host application maps them to its roles. A test pins exactly the four permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`: adding, renaming or removing one is a deliberate change of the test, the README and the changelog.
 
+## API and schema rules
+
+- **The operation name `collections_item_get` is fixed** (`Item::OPERATION_GET`). API Platform builds the item IRI `/collections/{slug}/items/{id}` from it, and the IRI converter, the OpenAPI decorator (which finds the generic operations by their operationId) and later code that references items rely on it. The same holds for `collections_item_list` and `collections_item_create`. Renaming one is a breaking change.
+- **Slug and id are resolved together**, only complete UUIDs: an item must never be reachable through the slug of another collection. No partial UUID matching.
+- **Published schema versions are immutable.** Items were validated against them and the cached documentation describes them; a new structure is a new version. Publishing goes through `SchemaVersionPublisher` only, which also invalidates the OpenAPI document after its commit; writing the status any other way leaves the cached document stale. `PublishedSchemaVersionGuard` refuses ORM flushes that change a published version; DQL and SQL bypass it, so do not write schema versions that way.
+- **Nothing is loaded from outside**: `$ref` only as `#` or `#/<JSON pointer>` inside the schema, the base-URI keywords are refused (`PublishableSchemaRules::REFUSED_KEYWORDS`), and the opis loader has no resolver. Error messages never contain class names, queries, files or refused values.
+- **The OpenAPI decorator stays at priority 0**, inside the document cache of the utils-bundle (`SecurityFilteredOpenApiFactory` at -1000); outside it, the database would be read on every request and the invalidation would have no effect. A test (`PublishInvalidatesOpenApiTest`) pins this.
+- **`collections:schema_write` and `collections:schema_publish` are not enforced yet**: there is no REST operation for collections, schemas or publishing. A REST operation for one of them must check its permission.
+
+## Dependencies
+
+- `dmstr/api-platform-utils-bundle` is required as `^0.11.1 || ^0.12.0`. The bundle needs 0.12.0 (`OpenApiDocumentInvalidatorInterface`, the OpenAPI document cache); there is no release 0.11.1. The alternative only keeps the manifest resolvable in a project that installs a development branch of the utils-bundle under the alias `0.11.1`. CI injects nothing and installs 0.12.0 from Packagist. Teardown: remove the `^0.11.1` alternative and narrow the constraint to `^0.12.0` once the consuming projects have moved to 0.12, and note that in the changelog.
+- `symfony/expression-language` is a hard requirement: without it API Platform cannot evaluate the `security` expressions, and the operations vanish from the OpenAPI document.
+- `ext-sodium` is required by the utils-bundle (credential encryption).
+
 ## Tests
 
-The tests run in Docker, against a PostgreSQL container and a PHP 8.5 container with `pdo_pgsql`; nothing needs to be installed on the host. `DATABASE_URL` selects the server (default in `phpunit.dist.xml`; the database name must end in `_test`). Run `vendor/bin/phpunit --testsuite unit`, then `vendor/bin/phpunit --testsuite integration`; the integration tests run the bundle migration (up, down to the first version, up again) and compare the ORM mapping with the migrated schema. Before claiming that a change works on both majors, run the integration suite against PostgreSQL 16 and 17.
+The tests run in Docker, against a PostgreSQL container and a PHP 8.5 container with `pdo_pgsql`; nothing needs to be installed on the host. `DATABASE_URL` selects the server (default in `phpunit.dist.xml`; the database name must end in `_test`). Run `vendor/bin/phpunit --testsuite unit`, then `vendor/bin/phpunit --testsuite integration`; the integration tests run the bundle migration (up, down to the first version, up again), compare the ORM mapping with the migrated schema and run the API, publishing and OpenAPI tests. Before claiming that a change works on both majors, run the integration suite against PostgreSQL 16 and 17.
+
+The test kernel (`./tests/Kernel/TestKernel.php`) is the smallest host: FrameworkBundle, SecurityBundle, DoctrineBundle, DoctrineMigrationsBundle, ApiPlatformBundle, the utils-bundle (insecure test credential key) and this bundle. It serves the API below `/api` behind one stateless firewall, keeps the utils-bundle's document cache and discovery filter at their defaults (so the invalidation is really tested) and puts its project, cache and log directories in the system's temp directory, so API Platform finds the resource only because the bundle registers it. Requests authenticate with headers: `X-Test-User` names the user (none means anonymous, answered with 401), `X-Test-Permissions` lists the granted bundle permissions, comma-separated; `TestPermissionVoter` grants exactly those and denies everything else (fail-closed, no roles). The kernel also collects the permission tags into the parameter `test.permissions.registered`.
 
 ## CI
 
