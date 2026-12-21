@@ -6,6 +6,11 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections;
 
+use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
+use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
+use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
+use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemCreateProcessor;
@@ -30,7 +35,11 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    decides which roles hold them;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processor, the query {@see PublishedSchemaVersions} and
- *    the {@see ItemDataValidator}.
+ *    the {@see ItemDataValidator};
+ *  - the {@see SchemaVersionPublisher}, the guard that keeps published
+ *    versions immutable ({@see PublishedSchemaVersionGuard}) and the
+ *    concrete item paths per published collection in the OpenAPI document
+ *    ({@see CollectionItemsOpenApiFactory}).
  */
 final class CollectionsBundle extends AbstractBundle
 {
@@ -61,6 +70,15 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ItemCreateProcessor::class)
             ->args([service('doctrine'), service(PublishedSchemaVersions::class), service(ItemDataValidator::class)])
             ->tag('api_platform.state_processor');
+
+        // Publishing, immutability of published versions and the API documentation per collection.
+        $services->set(SchemaVersionPublisher::class)
+            ->args([service('doctrine'), service(ItemDataValidator::class), service(OpenApiDocumentInvalidatorInterface::class)]);
+        $services->set(PublishedSchemaVersionGuard::class)
+            ->tag('doctrine.orm.entity_listener', ['event' => 'preUpdate', 'entity' => SchemaVersion::class, 'method' => 'preUpdate']);
+        $services->set(CollectionItemsOpenApiFactory::class)
+            ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
+            ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
     }
 
     public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void
