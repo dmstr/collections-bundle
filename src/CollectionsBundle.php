@@ -12,7 +12,11 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
+use Dmstr\Collections\Reference\ReferenceChecker;
+use Dmstr\Collections\Reference\ReferenceIndex;
+use Dmstr\Collections\Reference\ReferenceResolver;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
+use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemCreateProcessor;
@@ -38,7 +42,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processor, the query {@see PublishedSchemaVersions} and
  *    the {@see ItemDataValidator} and the {@see ItemWriter}, the one save
- *    path of items;
+ *    path of items, which checks reference fields ({@see ReferenceChecker})
+ *    and keeps the reference index ({@see ReferenceIndex});
  *  - the {@see SchemaVersionPublisher}, the guard that keeps published
  *    versions immutable ({@see PublishedSchemaVersionGuard}) and the
  *    concrete item paths per published collection in the OpenAPI document
@@ -67,9 +72,34 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ItemDataValidator::class);
         $services->set(ReferenceSchemaWalker::class);
 
+        // References in item data: extraction, resolution, the checks at save time and the index.
+        $services->set(ReferenceValueExtractor::class);
+        $services->set(ReferenceResolver::class)
+            ->args([
+                service('api_platform.iri_converter'),
+                service('api_platform.metadata.resource.name_collection_factory'),
+                service('api_platform.metadata.resource.metadata_collection_factory'),
+                service('api_platform.resource_class_resolver'),
+                service('doctrine'),
+            ]);
+        $services->set(ReferenceChecker::class)
+            ->args([
+                service(ReferenceSchemaWalker::class),
+                service(ReferenceValueExtractor::class),
+                service(ReferenceResolver::class),
+                service('security.authorization_checker'),
+            ]);
+        $services->set(ReferenceIndex::class);
+
         // The one save path of items.
         $services->set(ItemWriter::class)
-            ->args([service('doctrine'), service(PublishedSchemaVersions::class), service(ItemDataValidator::class)]);
+            ->args([
+                service('doctrine'),
+                service(PublishedSchemaVersions::class),
+                service(ItemDataValidator::class),
+                service(ReferenceChecker::class),
+                service(ReferenceIndex::class),
+            ]);
 
         // API Platform state of the resource Item.
         $services->set(ItemProvider::class)

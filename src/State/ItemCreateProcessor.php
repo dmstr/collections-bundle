@@ -35,12 +35,14 @@ use Symfony\Component\Validator\ConstraintViolationList;
  * Validating and storing are left to the {@see ItemWriter}: the data is
  * validated against the newest published schema version of the collection
  * ({@see \Dmstr\Collections\Schema\PublishedSchemaVersions::latestFor()}),
- * and the item is stored on that version. Without a published version, or
+ * and the item is stored on that version; then its reference fields are
+ * checked and its reference index is written. Without a published version, or
  * with a schema that cannot be applied, the answer is 422 with a plain
  * message; data that does not match is 422 with one violation per mismatch, its
  * `propertyPath` the path inside the data (`data/title`, see
- * {@see \Dmstr\Collections\Validation\ItemDataViolation}). Messages never
- * name classes, queries or files.
+ * {@see \Dmstr\Collections\Validation\ItemDataViolation}); a refused
+ * reference is a violation of the same form, at the path of the value
+ * (`data/related/2`). Messages never name classes, queries or files.
  *
  * @implements ProcessorInterface<mixed, Item>
  */

@@ -12,10 +12,7 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
-use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
-use Dmstr\Collections\Validation\ItemDataValidator;
-use Doctrine\Persistence\ManagerRegistry;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
@@ -96,9 +93,9 @@ final class ItemWriterTest extends KernelTestCase
 
     private function writer(): ItemWriter
     {
-        $registry = self::getContainer()->get('doctrine');
-        \assert($registry instanceof ManagerRegistry);
+        $writer = self::getContainer()->get(ItemWriter::class);
+        \assert($writer instanceof ItemWriter);
 
-        return new ItemWriter($registry, new PublishedSchemaVersions($registry), new ItemDataValidator());
+        return $writer;
     }
 }
