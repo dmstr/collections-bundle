@@ -1,0 +1,51 @@
+{
+    "name": "dmstr/collections-bundle",
+    "description": "Symfony bundle for structured content: collections with versioned JSON schemas (draft and published) and items whose data is validated against a schema version, stored in PostgreSQL JSONB.",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "keywords": [
+        "structured-content",
+        "collections",
+        "json-schema",
+        "symfony",
+        "bundle"
+    ],
+    "authors": [
+        {
+            "name": "diemeisterei GmbH",
+            "homepage": "https://diemeisterei.de"
+        }
+    ],
+    "require": {
+        "php": ">=8.5",
+        "doctrine/dbal": "^3.8",
+        "doctrine/doctrine-bundle": "^2.14",
+        "doctrine/doctrine-migrations-bundle": "^3.4",
+        "doctrine/migrations": "^3.9",
+        "doctrine/orm": "^3.3",
+        "symfony/config": "^7.4",
+        "symfony/dependency-injection": "^7.4",
+        "symfony/doctrine-bridge": "^7.4",
+        "symfony/http-kernel": "^7.4",
+        "symfony/uid": "^7.4"
+    },
+    "require-dev": {
+        "ext-pdo_pgsql": "*",
+        "phpunit/phpunit": "^12.0 || ^13.0",
+        "symfony/framework-bundle": "^7.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Dmstr\\Collections\\": "src/",
+            "Dmstr\\Collections\\Migrations\\": "migrations/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Dmstr\\Collections\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
