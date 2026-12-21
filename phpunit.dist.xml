@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- file generated with AI assistance: Claude Code - 2026-12-21 11:20:18 UTC -->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/Kernel/bootstrap.php"
+         cacheDirectory=".phpunit.cache"
+         colors="true"
+         failOnRisky="true"
+         failOnWarning="true"
+         failOnDeprecation="true"
+         failOnNotice="true"
+         displayDetailsOnTestsThatTriggerDeprecations="true"
+         displayDetailsOnTestsThatTriggerWarnings="true"
+         displayDetailsOnTestsThatTriggerNotices="true">
+    <testsuites>
+        <!-- No kernel, no database -->
+        <testsuite name="unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <!-- Boots tests/Kernel/TestKernel; tests in the group "database"
+             need the PostgreSQL server from DATABASE_URL -->
+        <testsuite name="integration">
+            <directory>tests/Integration</directory>
+        </testsuite>
+    </testsuites>
+    <php>
+        <ini name="error_reporting" value="-1"/>
+        <ini name="date.timezone" value="UTC"/>
+        <server name="APP_ENV" value="test"/>
+        <server name="KERNEL_CLASS" value="Dmstr\Collections\Tests\Kernel\TestKernel"/>
+        <server name="SHELL_VERBOSITY" value="-1"/>
+        <!-- Default for a local PostgreSQL; an existing environment variable
+             (as set in CI) takes precedence. The database name must end
+             with "_test" (TestDatabase::recreateSchema()). -->
+        <env name="DATABASE_URL" value="postgresql://app:app@127.0.0.1:5432/collections_test?serverVersion=16&amp;charset=utf8"/>
+    </php>
+    <!-- Notices and warnings count only when PHP raises them in src/;
+         indirect deprecations (raised and called inside a dependency) are
+         ignored, because this repository cannot fix them. -->
+    <source restrictNotices="true" restrictWarnings="true" ignoreIndirectDeprecations="true">
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+</phpunit>
