@@ -6,10 +6,16 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections;
 
+use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\State\ItemCreateProcessor;
+use Dmstr\Collections\State\ItemProvider;
+use Dmstr\Collections\Validation\ItemDataValidator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+
+use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
  * Structured content: a {@see Entity\ContentCollection} owns versioned JSON
@@ -21,7 +27,10 @@ use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
  *  - the migrations of its tables (namespace `Dmstr\Collections\Migrations`);
  *  - the abstract permissions of {@see CollectionsPermissions}, announced at
  *    the container tag {@see self::PERMISSION_TAG}; the host application
- *    decides which roles hold them.
+ *    decides which roles hold them;
+ *  - the API resource `Item` below `/collections/{slug}/items` with its
+ *    provider and processor, the query {@see PublishedSchemaVersions} and
+ *    the {@see ItemDataValidator}.
  */
 final class CollectionsBundle extends AbstractBundle
 {
@@ -37,6 +46,21 @@ final class CollectionsBundle extends AbstractBundle
         foreach (CollectionsPermissions::ALL as $permission) {
             $permissions->tag(self::PERMISSION_TAG, ['permission' => $permission]);
         }
+
+        $services = $container->services();
+
+        // Schemas and validation.
+        $services->set(PublishedSchemaVersions::class)
+            ->args([service('doctrine')]);
+        $services->set(ItemDataValidator::class);
+
+        // API Platform state of the resource Item.
+        $services->set(ItemProvider::class)
+            ->args([service('doctrine'), service('api_platform.pagination')])
+            ->tag('api_platform.state_provider');
+        $services->set(ItemCreateProcessor::class)
+            ->args([service('doctrine'), service(PublishedSchemaVersions::class), service(ItemDataValidator::class)])
+            ->tag('api_platform.state_processor');
     }
 
     public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void
