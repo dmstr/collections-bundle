@@ -6,6 +6,8 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 The items API: read, list and create items below the slug of their collection, validated against the newest published schema version, plus publishing of schema versions and concrete OpenAPI paths per collection.
 
 ### Added
@@ -41,5 +43,6 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.1.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.2.0...HEAD
+[0.2.0]: https://github.com/dmstr/collections-bundle/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/dmstr/collections-bundle/releases/tag/0.1.0
