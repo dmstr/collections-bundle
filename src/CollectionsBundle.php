@@ -12,6 +12,7 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
+use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemCreateProcessor;
@@ -64,6 +65,7 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(PublishedSchemaVersions::class)
             ->args([service('doctrine')]);
         $services->set(ItemDataValidator::class);
+        $services->set(ReferenceSchemaWalker::class);
 
         // The one save path of items.
         $services->set(ItemWriter::class)

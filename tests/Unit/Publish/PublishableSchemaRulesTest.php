@@ -8,6 +8,7 @@ namespace Dmstr\Collections\Tests\Unit\Publish;
 
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
+use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -27,6 +28,10 @@ final class PublishableSchemaRulesTest extends TestCase
         yield 'reference into a list' => [['allOf' => [['type' => 'string']], '$ref' => '#/allOf/0']];
         yield '$schema' => [['$schema' => 'https://json-schema.org/draft/2020-12/schema', 'type' => 'object']];
         yield 'exactly the depth limit' => [self::nested(PublishableSchemaRules::MAX_DEPTH)];
+        yield 'reference fields' => [['type' => 'object', 'properties' => [
+            'owner' => ['type' => ['string', 'null'], 'format' => 'iri-reference', 'x-resource' => 'User'],
+            'related' => ['type' => 'array', 'items' => ['type' => 'string', 'format' => 'iri-reference', 'x-collection' => 'articles']],
+        ]]];
     }
 
     /** @param array<mixed> $schema */
@@ -60,6 +65,8 @@ final class PublishableSchemaRulesTest extends TestCase
         yield 'one level too deep' => [self::nested(PublishableSchemaRules::MAX_DEPTH + 1), '/'.implode('/', array_fill(0, PublishableSchemaRules::MAX_DEPTH, 'not'))];
         yield 'too large' => [['description' => str_repeat('x', PublishableSchemaRules::MAX_BYTES)], null];
         yield 'not encodable' => [['description' => "\xB1"], null];
+        yield 'malformed reference field' => [['properties' => ['owner' => ['type' => 'string', 'format' => 'iri-reference']]], '/properties/owner'];
+        yield 'misplaced reference field' => [['$defs' => ['r' => ['type' => 'string', 'format' => 'iri-reference', 'x-resource' => 'User']], 'properties' => ['owner' => ['$ref' => '#/$defs/r']]], '/$defs/r'];
     }
 
     /** @param array<mixed> $schema */
@@ -71,6 +78,18 @@ final class PublishableSchemaRulesTest extends TestCase
             self::fail('Not refused.');
         } catch (PublishRefusedException $e) {
             self::assertSame($pointer, $e->getPointer());
+        }
+    }
+
+    public function testReferenceRefusalNamesThePointer(): void
+    {
+        try {
+            PublishableSchemaRules::assertPublishable(['properties' => ['owner' => ['type' => 'string', 'format' => 'iri-reference', 'x-resource' => 'Item']]], new ReferenceSchemaWalker());
+            self::fail('Not refused.');
+        } catch (PublishRefusedException $e) {
+            self::assertSame('/properties/owner', $e->getPointer());
+            self::assertStringContainsString('"/properties/owner"', $e->getMessage());
+            self::assertStringContainsString('"x-collection"', $e->getMessage());
         }
     }
 

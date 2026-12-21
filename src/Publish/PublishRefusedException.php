@@ -72,6 +72,12 @@ final class PublishRefusedException extends \RuntimeException
         return new self(\sprintf('The "$ref" at "%s" does not point inside the schema; only references of the form "#" or "#/<JSON pointer>" are allowed.', $pointer), $pointer);
     }
 
+    /** @param string $message a problem of {@see \Dmstr\Collections\Reference\ReferenceSchemaScan}, which names only the pointer */
+    public static function invalidReferenceField(string $message, string $pointer): self
+    {
+        return new self($message, $pointer);
+    }
+
     public static function unresolvedReference(string $pointer): self
     {
         return new self(\sprintf('The "$ref" at "%s" points to no part of the schema.', $pointer), $pointer);
