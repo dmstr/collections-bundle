@@ -9,6 +9,7 @@ namespace Dmstr\Collections;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
@@ -35,7 +36,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    decides which roles hold them;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processor, the query {@see PublishedSchemaVersions} and
- *    the {@see ItemDataValidator};
+ *    the {@see ItemDataValidator} and the {@see ItemWriter}, the one save
+ *    path of items;
  *  - the {@see SchemaVersionPublisher}, the guard that keeps published
  *    versions immutable ({@see PublishedSchemaVersionGuard}) and the
  *    concrete item paths per published collection in the OpenAPI document
@@ -63,12 +65,16 @@ final class CollectionsBundle extends AbstractBundle
             ->args([service('doctrine')]);
         $services->set(ItemDataValidator::class);
 
+        // The one save path of items.
+        $services->set(ItemWriter::class)
+            ->args([service('doctrine'), service(PublishedSchemaVersions::class), service(ItemDataValidator::class)]);
+
         // API Platform state of the resource Item.
         $services->set(ItemProvider::class)
             ->args([service('doctrine'), service('api_platform.pagination')])
             ->tag('api_platform.state_provider');
         $services->set(ItemCreateProcessor::class)
-            ->args([service('doctrine'), service(PublishedSchemaVersions::class), service(ItemDataValidator::class)])
+            ->args([service(ItemWriter::class)])
             ->tag('api_platform.state_processor');
 
         // Publishing, immutability of published versions and the API documentation per collection.
