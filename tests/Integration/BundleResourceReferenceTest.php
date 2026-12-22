@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Tests\Integration;
 
+use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Lifecycle\InvalidLifecycleInputException;
@@ -42,6 +43,8 @@ final class BundleResourceReferenceTest extends WebTestCase
         $this->client->disableReboot();
         TestDatabase::migrate($this->client->getKernel());
         TestDatabase::purge(TestDatabase::connection($this->client->getKernel()));
+        // Another test may have left the document of its own collections in the cache.
+        $this->invalidateDocuments();
 
         $entityManager = TestDatabase::entityManager($this->client->getKernel());
         ReferenceFixtures::collection($entityManager, 'legacy', ['type' => 'object', 'properties' => [
@@ -63,6 +66,7 @@ final class BundleResourceReferenceTest extends WebTestCase
     protected function tearDown(): void
     {
         TestDatabase::purge(TestDatabase::connection($this->client->getKernel()));
+        $this->invalidateDocuments();
         parent::tearDown();
     }
 
@@ -147,6 +151,13 @@ final class BundleResourceReferenceTest extends WebTestCase
     private function post(array $data): array
     {
         return $this->json('POST', '/api/collections/legacy/items', implode(',', CollectionsPermissions::ALL), (string) json_encode(['data' => $data]));
+    }
+
+    private function invalidateDocuments(): void
+    {
+        $invalidator = self::getContainer()->get(OpenApiDocumentInvalidatorInterface::class);
+        self::assertInstanceOf(OpenApiDocumentInvalidatorInterface::class, $invalidator);
+        $invalidator->invalidate();
     }
 
     private function referenceCount(): int

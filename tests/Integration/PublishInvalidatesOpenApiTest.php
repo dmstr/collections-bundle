@@ -39,6 +39,11 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
     private const string LIST_PATH = '/api/collections/products/items';
     private const string ITEM_PATH = '/api/collections/products/items/{id}';
 
+    /** Path and method of every concrete operation that shows or takes the data of an item. */
+    private const array OPERATIONS_WITH_DATA = [
+        [self::LIST_PATH, 'get'], [self::LIST_PATH, 'post'], [self::ITEM_PATH, 'get'], [self::ITEM_PATH, 'put'],
+    ];
+
     private const array SCHEMA_V1 = [
         'type' => 'object',
         'properties' => ['title' => ['type' => 'string']],
@@ -92,22 +97,82 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         // (b) v1 published
         $this->publisher()->publish($this->stored($v1));
         $document = $this->document();
-        foreach ([[self::LIST_PATH, 'get'], [self::LIST_PATH, 'post'], [self::ITEM_PATH, 'get']] as [$path, $method]) {
+        foreach (self::OPERATIONS_WITH_DATA as [$path, $method]) {
             self::assertEquals(self::SCHEMA_V1, $this->dataSchema($document, $path, $method), $method.' '.$path);
         }
         self::assertSame('collections_products_item_list', $document['paths'][self::LIST_PATH]['get']['operationId']);
         self::assertSame('collections_products_item_create', $document['paths'][self::LIST_PATH]['post']['operationId']);
         self::assertSame('collections_products_item_get', $document['paths'][self::ITEM_PATH]['get']['operationId']);
-        self::assertSame(['id'], array_column($document['paths'][self::ITEM_PATH]['get']['parameters'], 'name'));
+        self::assertSame('collections_products_item_replace', $document['paths'][self::ITEM_PATH]['put']['operationId']);
+        self::assertSame('collections_products_item_delete', $document['paths'][self::ITEM_PATH]['delete']['operationId']);
+        foreach (['get', 'put', 'delete'] as $method) {
+            self::assertSame(['id'], array_column($document['paths'][self::ITEM_PATH][$method]['parameters'], 'name'));
+        }
         self::assertStringContainsString('"Products"', $document['paths'][self::LIST_PATH]['get']['summary']);
 
         // (c) v2 published
         $v2 = $this->version('products', 2, self::SCHEMA_V2);
         $this->publisher()->publish($this->stored($v2));
         $document = $this->document();
-        foreach ([[self::LIST_PATH, 'get'], [self::LIST_PATH, 'post'], [self::ITEM_PATH, 'get']] as [$path, $method]) {
+        foreach (self::OPERATIONS_WITH_DATA as [$path, $method]) {
             self::assertEquals(self::SCHEMA_V2, $this->dataSchema($document, $path, $method), $method.' '.$path);
         }
+    }
+
+    /** What the client can expect besides success, at the generic and the concrete operations. */
+    public function testItemOperationsAreDescribed(): void
+    {
+        [, $v1] = $this->collection('products', self::SCHEMA_V1);
+        $this->publisher()->publish($this->stored($v1));
+        $paths = $this->document()['paths'];
+
+        foreach (['/api/collections/{slug}', '/api/collections/products'] as $collection) {
+            foreach ([
+                ['get', '/items/{id}', [200, 403, 404, 409]],
+                ['post', '/items', [201, 400, 403, 413, 422]],
+                ['put', '/items/{id}', [200, 400, 403, 404, 409, 413, 415, 422]],
+                ['delete', '/items/{id}', [204, 403, 404, 409]],
+            ] as [$method, $path, $expected]) {
+                $operation = $paths[$collection.$path][$method];
+                self::assertEqualsCanonicalizing($expected, array_keys($operation['responses']), $method.' '.$collection.$path);
+            }
+            self::assertSame(['application/ld+json', 'application/json'], array_keys($paths[$collection.'/items/{id}']['put']['requestBody']['content']));
+            self::assertArrayNotHasKey('requestBody', $paths[$collection.'/items/{id}']['delete']);
+        }
+
+        self::assertStringContainsString('schema version 1', $paths[self::ITEM_PATH]['put']['description']);
+        self::assertStringContainsString('schema version 1', $paths[self::LIST_PATH]['post']['description']);
+        self::assertStringNotContainsString('version', $paths[self::ITEM_PATH]['delete']['description']);
+    }
+
+    /**
+     * Clients title a record by the property `x-label-property` names. An
+     * item has none, and the stored reason, which may differ from the one
+     * shown, must not become it.
+     */
+    public function testItemSchemasShowTheStatusAndNameNoLabel(): void
+    {
+        [, $v1] = $this->collection('products', self::SCHEMA_V1);
+        $this->publisher()->publish($this->stored($v1));
+
+        $output = 0;
+        foreach ($this->document(implode(',', CollectionsPermissions::ALL))['components']['schemas'] as $name => $schema) {
+            if (1 !== preg_match('/^Item[.-]/', $name)) {
+                continue;
+            }
+            self::assertStringNotContainsString('x-label-property', (string) json_encode($schema), $name);
+            if (!str_contains($name, 'read')) {
+                self::assertStringNotContainsString('status', (string) json_encode($schema), $name);
+                continue;
+            }
+            ++$output;
+            $properties = $schema['properties'] ?? $schema['allOf'][1]['properties'];
+            self::assertSame(['valid', 'outdated'], $properties['status']['enum'], $name);
+            self::assertSame(['string', 'null'], $properties['statusReason']['type'], $name);
+            self::assertTrue($properties['statusReason']['readOnly'], $name);
+        }
+        // JSON and JSON-LD, generic and of the collection.
+        self::assertSame(4, $output);
     }
 
     public function testStatusWrittenPastThePublisherLeavesTheDocumentStale(): void
@@ -251,9 +316,11 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         self::assertCount(11, preg_grep('/^collections_(collection|schema_version)_/', $operationIds) ?: []);
         // The generic item operations and those of each collection, nothing else of this form.
         self::assertEqualsCanonicalizing([
-            Item::OPERATION_GET, Item::OPERATION_LIST, Item::OPERATION_CREATE,
+            Item::OPERATION_GET, Item::OPERATION_LIST, Item::OPERATION_CREATE, Item::OPERATION_REPLACE, Item::OPERATION_DELETE,
             'collections_products_item_get', 'collections_products_item_list', 'collections_products_item_create',
+            'collections_products_item_replace', 'collections_products_item_delete',
             'collections_my_shop_item_get', 'collections_my_shop_item_list', 'collections_my_shop_item_create',
+            'collections_my_shop_item_replace', 'collections_my_shop_item_delete',
         ], array_values(preg_grep('/_item_/', $operationIds) ?: []));
 
         $references = self::references($document);
@@ -405,7 +472,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
 
     /**
      * The schema of `data` in the success response (GET) or the request
-     * body (POST) of an operation, followed through its references.
+     * body (POST, PUT) of an operation, followed through its references.
      *
      * @param array<mixed> $document
      *
@@ -416,7 +483,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         $operation = $document['paths'][$path][$method] ?? null;
         self::assertIsArray($operation, $method.' '.$path.' is missing');
 
-        $schema = 'post' === $method
+        $schema = \in_array($method, ['post', 'put'], true)
             ? $operation['requestBody']['content']['application/ld+json']['schema']
             : $operation['responses']['200']['content']['application/ld+json']['schema'];
 

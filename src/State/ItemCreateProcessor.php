@@ -8,29 +8,17 @@ namespace Dmstr\Collections\State;
 
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
-use ApiPlatform\Validator\Exception\ValidationException;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
-use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Dmstr\Collections\Item\ItemWriter;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
-use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
-use Symfony\Component\Validator\ConstraintViolation;
-use Symfony\Component\Validator\ConstraintViolationList;
 
 /**
  * Creates an item: `POST /collections/{slug}/items` with `{"data": {...}}`.
  *
- * The request body is untrusted, so the processor reads it itself
- * ({@see JsonBody}) instead of deserializing it into the entity:
- *  - at most {@see self::MAX_BODY_BYTES} bytes are read; a larger body is
- *    413;
- *  - it is decoded with a limit of {@see self::MAX_DEPTH} nested objects
- *    and arrays (the envelope counts as one); deeper or invalid JSON is 400;
- *  - the body must be an object with exactly the key `data`, whose value is
- *    an object; anything else is 400.
+ * The request body is untrusted, so the processor reads it itself, within
+ * limits ({@see ItemBody}), instead of deserializing it into the entity.
  * Validating and storing are left to the {@see ItemWriter}: the data is
  * validated against the newest published schema version of the collection
  * ({@see \Dmstr\Collections\Schema\PublishedSchemaVersions::latestFor()}),
@@ -41,23 +29,18 @@ use Symfony\Component\Validator\ConstraintViolationList;
  * `propertyPath` the path inside the data (`data/title`, see
  * {@see \Dmstr\Collections\Validation\ItemDataViolation}); a refused
  * reference is a violation of the same form, at the path of the value
- * (`data/related/2`). Messages never name classes, queries or files.
+ * (`data/related/2`, see {@see ItemRefusal}). Messages never name classes, queries or files.
  *
  * @implements ProcessorInterface<mixed, Item>
  */
 final class ItemCreateProcessor implements ProcessorInterface
 {
-    /** Largest accepted request body: 64 KiB. */
-    public const int MAX_BODY_BYTES = 65536;
-
-    /**
-     * Most objects and arrays nested in each other in the request body, the
-     * envelope `{"data": …}` included: `{"data": {"a": []}}` has three.
-     */
-    public const int MAX_DEPTH = 32;
+    public const int MAX_BODY_BYTES = ItemBody::MAX_BYTES;
+    public const int MAX_DEPTH = ItemBody::MAX_DEPTH;
 
     public function __construct(
         private readonly ItemWriter $writer,
+        private readonly ItemStatusLoader $statusLoader,
     ) {
     }
 
@@ -73,35 +56,11 @@ final class ItemCreateProcessor implements ProcessorInterface
         if (!$request instanceof Request) {
             throw new \LogicException('Creating an item needs the HTTP request.');
         }
-        $itemData = self::itemData($request);
+        $itemData = ItemBody::data($request);
 
-        try {
-            return $this->writer->create($collection, $itemData);
-        } catch (ItemWriteRefusedException $e) {
-            if (!$e->hasViolations()) {
-                throw new UnprocessableEntityHttpException($e->getMessage());
-            }
+        $item = ItemRefusal::translate(fn (): Item => $this->writer->create($collection, $itemData));
+        $this->statusLoader->load([$item]);
 
-            $list = new ConstraintViolationList();
-            foreach ($e->violations as $violation) {
-                $list->add(new ConstraintViolation($violation->message, null, [], null, $violation->path, null));
-            }
-            throw new ValidationException($list);
-        }
-    }
-
-    /**
-     * Returns the data of the body as JSON value with objects, the form
-     * {@see ItemWriter::create()} takes (only it tells an empty object from
-     * an empty array).
-     */
-    private static function itemData(Request $request): \stdClass
-    {
-        $value = (new JsonBody(self::MAX_BODY_BYTES, self::MAX_DEPTH))->read($request);
-        if (!$value instanceof \stdClass || ['data'] !== array_keys(get_object_vars($value)) || !$value->data instanceof \stdClass) {
-            throw new BadRequestHttpException('The request body must be an object with the single key "data", whose value is an object.');
-        }
-
-        return $value->data;
+        return $item;
     }
 }

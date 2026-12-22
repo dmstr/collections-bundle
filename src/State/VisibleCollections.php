@@ -27,7 +27,7 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  *    `collections:schema_write`; a published version with its collection, a
  *    draft only with `collections:schema_write`.
  *  - Items ({@see self::findForItems()}, {@see self::restrictForItems()},
- *    {@see self::findForNewItem()}): the caller must always pass the read
+ *    {@see self::findForItemWrite()}): the caller must always pass the read
  *    permission of the collection. `collections:schema_write` shows the
  *    items of a collection without a published version, but never replaces
  *    that permission: who maintains collections may correct the permission,
@@ -62,14 +62,15 @@ final class VisibleCollections
     }
 
     /**
-     * The collection with this slug for a new item, or null when it is
-     * unknown or hidden. Creating items needs no `collections:item_read`,
-     * but the read permission of the collection: otherwise the refusal would
-     * reveal a collection the caller must not discover.
+     * The collection with this slug for creating, changing or deleting an
+     * item, or null when it is unknown or hidden. Writing needs no
+     * `collections:item_read`, but the read permission of the collection:
+     * otherwise the refusal would reveal a collection the caller must not
+     * discover.
      *
      * @throws AccessDeniedException when the caller may see the collection, but not write its items
      */
-    public function findForNewItem(mixed $slug): ?ContentCollection
+    public function findForItemWrite(mixed $slug): ?ContentCollection
     {
         $found = $this->one($this->restrictForItems($this->collections(), 'c'), $slug);
         if (null === $found) {

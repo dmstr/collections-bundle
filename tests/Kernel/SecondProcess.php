@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Kernel;
 
 use Doctrine\DBAL\Connection;
+use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Runs one operation of `second-process.php` at the same time as the test,
@@ -25,6 +26,9 @@ use Doctrine\DBAL\Connection;
  */
 final class SecondProcess
 {
+    /** The operation that sends an HTTP request; its arguments are those of {@see self::request()}. */
+    public const string REQUEST = 'request';
+
     private const float TIMEOUT = 30.0;
 
     /** @var resource */
@@ -50,6 +54,17 @@ final class SecondProcess
         $this->process = \is_resource($process) ? $process : throw new \RuntimeException('The second process did not start.');
     }
 
+    /** A JSON-LD request to the test API as `alice` with these permissions, comma-separated. */
+    public static function request(string $method, string $uri, string $permissions, ?string $content = null): Request
+    {
+        return Request::create($uri, $method, server: [
+            'HTTP_ACCEPT' => 'application/ld+json',
+            'CONTENT_TYPE' => 'application/ld+json',
+            'HTTP_X_TEST_USER' => 'alice',
+            'HTTP_X_TEST_PERMISSIONS' => $permissions,
+        ], content: $content);
+    }
+
     /**
      * Returns once the process waits for a lock $connection holds. Read from
      * `pg_locks`, because `pg_stat_activity` does not change inside a
@@ -66,7 +81,7 @@ final class SecondProcess
         }, 'wait for a lock');
     }
 
-    /** @return array{error: ?string, open: bool, invalidations: int} */
+    /** @return array{error: ?string, open: bool, invalidations: int, status?: int} `status` is that of the answer to a request */
     public function result(): array
     {
         $this->waitFor(fn (): bool => !$this->isRunning(), 'end');

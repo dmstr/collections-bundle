@@ -6,11 +6,25 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-Permissions per collection. Run the migrations before the new code serves requests. Collections that name no permission stay as accessible as before; only the OpenAPI document changes for them.
+## [0.4.0] - 2026-12-22
+
+Items can be replaced and deleted, tell whether they are outdated and are found by the first digits of their id; a collection can name permissions of the host for its items; and an audit log of the host records the changes of schema versions. What a host has to do:
+
+- Run the two new migrations before the new code serves requests.
+- Expect the new dependency `gedmo/doctrine-extensions` `^3.20`, which Composer installs. To record schema versions, install and map `dmstr/doctrine-audit-log-bundle` `^0.4` (README, "Audit log of schema versions"); a host that already runs it records them from now on.
+- Check who holds `collections:item_write`: it now also allows replacing and deleting items. Collections that name no permission stay as accessible as before.
+- Tell clients about the new fields `status` and `statusReason`, the changed treatment of item ids and the filtered OpenAPI document (see "Changed").
 
 ### Added
 
-- A collection can name one permission of the host application for reading and one for writing its items, needed in addition to `collections:item_read` and `collections:item_write`. Writing needs the read permission of the collection as well. A collection the caller may not read is hidden like an unknown slug, in lists, totals and on every path (404); a caller who may read but not write it gets 403 when creating an item. `collections:schema_write` still shows and changes the collection, its schema versions and its permissions, but not its items.
+- `PUT /collections/{slug}/items/{id}` (`collections_item_replace`, 200) replaces the whole content of an item with the body `{"data": {...}}`, and `DELETE /collections/{slug}/items/{id}` (`collections_item_delete`, 204) deletes an item and its entries in the reference index. Both need `collections:item_write`. `PUT` never creates an item, answers 415 for a missing or another content type than `application/ld+json` and `application/json`, checks the data like that of a new item, and writes nothing when the content is the stored one. The last writer wins. Items that refer to a deleted item are neither protected nor changed.
+- The fields `status` (`valid` or `outdated`) and `statusReason` (null for a valid item) in every answer with items. An item is outdated while a newer schema version is published than the one its data belongs to; a draft changes nothing. A valid `PUT` lifts the item to the newest published version, also with unchanged data; an invalid one is 422 and changes nothing.
+- Short ids: `GET`, `PUT` and `DELETE` of an item accept the first 8 or more hexadecimal digits of its id, with the hyphens at their usual places or without any, in upper or lower case. Several matching items of the collection are 409. Answers always carry the complete UUID; IRIs and references still need it.
+- `ItemWriter::replace()`, `delete()` and `resolve()`, which take the collection and a complete or short id, with the refusals `ItemNotFoundException` and `AmbiguousItemIdException`. Like the other methods they do not check whether the caller may write the collection. Call them outside a transaction and without pending changes.
+- The concrete paths of a collection in the OpenAPI document have the operations `collections_<name>_item_replace` and `collections_<name>_item_delete`. The document names the answers 409, 413 and 415 of the item operations.
+- The audit log of schema versions: in a host with `dmstr/doctrine-audit-log-bundle` `^0.4`, creating, changing, publishing and discarding a schema version is recorded with number, status, schema and, when it is created or discarded, the collection. Items, collections and the permissions they name are not recorded. Whoever may read the log sees the schemas of hidden collections as well, and nothing is pruned. Versions from before the update have no history.
+- The migration `Version20261222140000`: `collections_item` gets the nullable column `status_reason`. Migrating down drops it with its values.
+- A collection can name one permission of the host application for reading and one for writing its items, needed in addition to `collections:item_read` and `collections:item_write`. Writing needs the read permission of the collection as well. A collection the caller may not read is hidden like an unknown slug, in lists, totals and on every path (404); a caller who may read but not write it gets 403 when creating, replacing or deleting an item. `collections:schema_write` still shows and changes the collection, its schema versions and its permissions, but not its items.
 - The fields `readPermission` and `writePermission` of the resource `ContentCollection`, set, changed and removed (`null`) by `PATCH /collections/{slug}` and shown only to callers with `collections:schema_write`. Only permissions announced at the container tag `za7_core.permission` are accepted, roles and authentication states never; anything else is 422 with the field as `propertyPath`. A stored permission that is no longer registered grants nothing.
 - `CollectionLifecycle::updateCollection()` takes `$readPermission` and `$writePermission`, with `false` for "leave as it is".
 - `CollectionVoter` with the attributes `COLLECTION_READ` and `COLLECTION_WRITE`, for code of the host that has to know whether the caller may read or write the items of a `ContentCollection`.
@@ -18,9 +32,13 @@ Permissions per collection. Run the migrations before the new code serves reques
 
 ### Changed
 
-- **BREAKING** The OpenAPI document shows the concrete paths and schemas of a collection only to callers who may use them: `GET` to those who may read the items of the collection, `POST` to those who may write them. Until now every caller of the documentation saw them, anonymous ones included. A client that generates code from the document has to fetch it with a login that holds `collections:item_read` and `collections:item_write`, and the permissions the collection names. A document exported on the command line (`api:openapi:export`) still contains everything. Every request of the document now reads the database, also when the document is cached, so the migrations must have run before.
+- **BREAKING** The OpenAPI document shows the concrete paths and schemas of a collection only to callers who may use them: `GET` to those who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. Until now every caller of the documentation saw them, anonymous ones included. A client that generates code from the document has to fetch it with a login that holds `collections:item_read` and `collections:item_write`, and the permissions the collection names. A document exported on the command line (`api:openapi:export`) still contains everything. Every request of the document now reads the database, also when the document is cached, so the migrations must have run before.
 - **BREAKING** The constructor of `CollectionLifecycle` has changed. Get the service from the container instead of creating it.
-- A reference to an item of a collection whose read permission the caller lacks is refused like one to a missing item. `ItemWriter` checks all references at every save, so `update()` also refuses an unchanged reference once the caller can no longer read its target. `ItemWriter` does not check whether the caller may write the collection; ask the `CollectionVoter` before calling it.
+- A reference to an item of a collection whose read permission the caller lacks is refused like one to a missing item. `ItemWriter` checks all references at every save, so a change also refuses an unchanged reference once the caller can no longer read its target. `ItemWriter` does not check whether the caller may write the collection; ask the `CollectionVoter` before calling it.
+- An item id in another spelling of a UUID, such as Base58 or Base32, is no longer accepted and answers 404.
+- An item id that is not valid answers 401 and 403 before 404, like every other id. Until now 404 came first, for every caller.
+- `ItemWriter::update()` locks the stored item and compares with its stored data, so changes at the same time are carried out one after the other and never take an item back to an older schema version. It throws an `ItemNotFoundException` when the item has been deleted. Pending changes of the item are lost, so call it without any and outside a transaction.
+- New requirement: `gedmo/doctrine-extensions` `^3.20`, whose attributes mark what an audit log records. Without an audit log in the host it does nothing.
 
 ## [0.3.0] - 2026-12-22
 
@@ -105,7 +123,8 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.4.0...HEAD
+[0.4.0]: https://github.com/dmstr/collections-bundle/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/dmstr/collections-bundle/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/dmstr/collections-bundle/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/dmstr/collections-bundle/releases/tag/0.1.0

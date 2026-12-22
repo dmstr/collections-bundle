@@ -29,7 +29,8 @@ use Dmstr\Collections\Schema\SchemaKeywords;
  * stay as they are:
  *  - `<generic path with the slug>/items`: `GET` (operationId
  *    `collections_<name>_item_list`) and `POST` (`collections_<name>_item_create`);
- *  - `<generic path with the slug>/items/{id}`: `GET` (`collections_<name>_item_get`).
+ *  - `<generic path with the slug>/items/{id}`: `GET` (`collections_<name>_item_get`),
+ *    `PUT` (`collections_<name>_item_replace`) and `DELETE` (`collections_<name>_item_delete`).
  * The routing does not change: these paths are served by the generic
  * routes. The paths are derived from the generic operations found in the
  * document by their operationId, so a route prefix (`/api`) carries over;
@@ -92,13 +93,28 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
         Item::OPERATION_GET => 'get',
         Item::OPERATION_LIST => 'list',
         Item::OPERATION_CREATE => 'create',
+        Item::OPERATION_REPLACE => 'replace',
+        Item::OPERATION_DELETE => 'delete',
     ];
 
     private const array SUMMARIES = [
         'get' => 'Retrieves an item of the collection "%s".',
         'list' => 'Retrieves the items of the collection "%s".',
         'create' => 'Creates an item in the collection "%s".',
+        'replace' => 'Replaces the content of an item of the collection "%s".',
+        'delete' => 'Deletes an item of the collection "%s".',
     ];
+
+    /** What follows the summary in the description, with the number of the newest published version. */
+    private const array DETAILS = [
+        'get' => self::DETAILS_READ,
+        'list' => self::DETAILS_READ,
+        'create' => 'The data must match schema version %d, the newest published one.',
+        'replace' => 'The whole content is replaced and must match schema version %d, the newest published one, to which an outdated item is lifted. An item that does not exist is not created.',
+        'delete' => 'Items that refer to it are not changed.',
+    ];
+
+    private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`).';
 
     private const string SLUG_PATTERN = '/^[A-Za-z0-9._~-]+$/';
 
@@ -189,11 +205,10 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
             $operation = self::concreteOperation($entry['operation'], $refs)
                 ->withOperationId('collections_'.$name.'_item_'.$entry['suffix'])
                 ->withSummary($summary)
-                ->withDescription($summary.\sprintf(' New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`).', $version->getVersion()));
+                ->withDescription($summary.' '.\sprintf(self::DETAILS[$entry['suffix']], $version->getVersion()));
             $operation = CollectionMarker::mark($operation, $slug);
 
-            $pathItem = $pathItems[$path] ?? new PathItem();
-            $pathItems[$path] = 'post' === $entry['method'] ? $pathItem->withPost($operation) : $pathItem->withGet($operation);
+            $pathItems[$path] = ($pathItems[$path] ?? new PathItem())->{'with'.$entry['method']}($operation);
         }
 
         foreach ($pathItems as $path => $pathItem) {
@@ -210,7 +225,8 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
     {
         $found = [];
         foreach ($document->getPaths()->getPaths() as $path => $pathItem) {
-            foreach (['get' => $pathItem->getGet(), 'post' => $pathItem->getPost()] as $method => $operation) {
+            foreach (['Get', 'Post', 'Put', 'Delete'] as $method) {
+                $operation = $pathItem->{'get'.$method}();
                 $suffix = self::OPERATIONS[$operation?->getOperationId() ?? ''] ?? null;
                 if (null !== $operation && null !== $suffix) {
                     $found[] = ['path' => (string) $path, 'method' => $method, 'operation' => $operation, 'suffix' => $suffix];

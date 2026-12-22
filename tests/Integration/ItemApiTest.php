@@ -26,7 +26,8 @@ use Symfony\Component\Uid\Uuid;
 /**
  * The resource `Item` over HTTP: envelope, IRI, lookup by slug and id
  * together, permissions, and creation against the newest published schema
- * version with the limits on the request body.
+ * version with the limits on the request body. Changing and deleting are in
+ * {@see ItemChangeApiTest}, shortened ids in {@see ItemIdApiTest}.
  */
 #[Group('database')]
 final class ItemApiTest extends WebTestCase
@@ -82,6 +83,8 @@ final class ItemApiTest extends WebTestCase
             'id' => $item->getId()->toRfc4122(),
             'data' => ['title' => 'Chair', 'price' => 12.5],
             'schemaVersion' => 1,
+            'status' => 'valid',
+            'statusReason' => null,
         ];
         ksort($expected);
         ksort($body);
@@ -109,7 +112,6 @@ final class ItemApiTest extends WebTestCase
         yield 'foreign slug' => ['/api/collections/pages/items/{id}'];
         yield 'unknown slug' => ['/api/collections/unknown/items/{id}'];
         yield 'non-UUID id' => ['/api/collections/products/items/not-a-uuid'];
-        yield 'partial UUID' => ['/api/collections/products/items/{partial}'];
     }
 
     #[DataProvider('wrongItemUris')]
@@ -117,12 +119,28 @@ final class ItemApiTest extends WebTestCase
     {
         $item = $this->twoCollectionsWithOneItem();
 
-        $this->json('GET', self::expand($uri, $item), CollectionsPermissions::ITEM_READ);
-
-        self::assertResponseStatusCodeSame(404);
+        foreach (['GET', 'PUT', 'DELETE'] as $method) {
+            $this->json($method, self::expand($uri, $item), implode(',', CollectionsPermissions::ALL), self::body($method));
+            self::assertResponseStatusCodeSame(404, $method);
+        }
+        self::assertCount(1, $this->entityManager()->getRepository(Item::class)->findAll());
     }
 
-    #[DataProvider('wrongItemUris')]
+    /**
+     * A request may shorten the id, an IRI may not.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function wrongItemIris(): iterable
+    {
+        yield from self::wrongItemUris();
+        yield 'partial UUID' => ['/api/collections/products/items/{partial}'];
+        yield 'all but the last digit' => ['/api/collections/products/items/{almost}'];
+        yield 'without hyphens' => ['/api/collections/products/items/{digits}'];
+        yield 'Base58' => ['/api/collections/products/items/{base58}'];
+    }
+
+    #[DataProvider('wrongItemIris')]
     public function testIriConverterNeverResolvesAWrongItem(string $uri): void
     {
         $item = $this->twoCollectionsWithOneItem();
@@ -146,6 +164,16 @@ final class ItemApiTest extends WebTestCase
         yield 'read cannot POST' => ['POST', '/api/collections/products/items', CollectionsPermissions::ITEM_READ, 403];
         yield 'write cannot GET item' => ['GET', '/api/collections/products/items/{id}', CollectionsPermissions::ITEM_WRITE, 403];
         yield 'write cannot GET list' => ['GET', '/api/collections/products/items', CollectionsPermissions::ITEM_WRITE, 403];
+        foreach (['PUT', 'DELETE'] as $method) {
+            // An id that is none gives the same answers: the permissions come first.
+            foreach (['{id}', '{partial}', 'not-a-uuid', '0194c0de-0000-7000-8000-000000000000'] as $id) {
+                yield 'anonymous '.$method.' '.$id => [$method, '/api/collections/products/items/'.$id, null, 401];
+                yield 'read cannot '.$method.' '.$id => [$method, '/api/collections/products/items/'.$id, CollectionsPermissions::ITEM_READ, 403];
+                yield 'other permissions '.$method.' '.$id => [$method, '/api/collections/products/items/'.$id, CollectionsPermissions::SCHEMA_WRITE.','.CollectionsPermissions::SCHEMA_PUBLISH, 403];
+            }
+        }
+        yield 'anonymous GET of no id' => ['GET', '/api/collections/products/items/not-a-uuid', null, 401];
+        yield 'write cannot GET no id' => ['GET', '/api/collections/products/items/not-a-uuid', CollectionsPermissions::ITEM_WRITE, 403];
         yield 'no permissions GET item' => ['GET', '/api/collections/products/items/{id}', '', 403];
         yield 'no permissions GET list' => ['GET', '/api/collections/products/items', '', 403];
         yield 'no permissions POST' => ['POST', '/api/collections/products/items', '', 403];
@@ -157,7 +185,7 @@ final class ItemApiTest extends WebTestCase
     {
         $item = $this->twoCollectionsWithOneItem();
 
-        $this->json($method, self::expand($uri, $item), $permissions, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+        $this->json($method, self::expand($uri, $item), $permissions, self::body($method));
 
         self::assertResponseStatusCodeSame($status);
         self::assertCount(1, $this->entityManager()->getRepository(Item::class)->findAll());
@@ -231,6 +259,8 @@ final class ItemApiTest extends WebTestCase
         yield 'GET item' => ['GET', '/api/collections/{slug}/items/{id}', CollectionsPermissions::ITEM_READ];
         yield 'GET list' => ['GET', '/api/collections/{slug}/items', CollectionsPermissions::ITEM_READ];
         yield 'POST' => ['POST', '/api/collections/{slug}/items', CollectionsPermissions::ITEM_WRITE];
+        yield 'PUT' => ['PUT', '/api/collections/{slug}/items/{id}', CollectionsPermissions::ITEM_WRITE];
+        yield 'DELETE' => ['DELETE', '/api/collections/{slug}/items/{id}', CollectionsPermissions::ITEM_WRITE];
     }
 
     /** An item in a collection without a published version, written past the API, stays hidden with it. */
@@ -240,7 +270,7 @@ final class ItemApiTest extends WebTestCase
         [$collection, $draft] = $this->collection('hidden', [self::SCHEMA_V1], 0);
         $uri = self::expand($uri, $this->item($collection, $draft, ['title' => 'Chair']));
         $request = function (string $slug, string $permissions) use ($method, $uri): array {
-            $this->json($method, str_replace('{slug}', $slug, $uri), $permissions, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+            $this->json($method, str_replace('{slug}', $slug, $uri), $permissions, self::body($method));
 
             return $this->fingerprint($slug);
         };
@@ -250,8 +280,9 @@ final class ItemApiTest extends WebTestCase
         self::assertSame($unknown, $request('hidden', $permission));
         self::assertSame($unknown, $request('hidden', $permission.','.CollectionsPermissions::SCHEMA_PUBLISH));
 
-        self::assertSame('POST' === $method ? 422 : 200, $request('hidden', $permission.','.CollectionsPermissions::SCHEMA_WRITE)[0]);
         self::assertCount(1, $this->entityManager()->getRepository(Item::class)->findAll());
+        self::assertSame(['GET' => 200, 'POST' => 422, 'PUT' => 422, 'DELETE' => 204][$method], $request('hidden', $permission.','.CollectionsPermissions::SCHEMA_WRITE)[0]);
+        self::assertCount('DELETE' === $method ? 0 : 1, $this->entityManager()->getRepository(Item::class)->findAll());
     }
 
     /** Without the permission the answer is the same, whether the collection exists or not. */
@@ -265,7 +296,7 @@ final class ItemApiTest extends WebTestCase
         foreach ([null, '', implode(',', $others), ...$others] as $permissions) {
             $fingerprints = [];
             foreach (['unknown', 'hidden', 'products'] as $slug) {
-                $this->json($method, str_replace('{slug}', $slug, self::expand($uri, $item)), $permissions, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+                $this->json($method, str_replace('{slug}', $slug, self::expand($uri, $item)), $permissions, self::body($method));
                 self::assertResponseStatusCodeSame(null === $permissions ? 401 : 403);
                 $fingerprints[] = $this->fingerprint($slug);
             }
@@ -279,7 +310,7 @@ final class ItemApiTest extends WebTestCase
     {
         $uri = self::expand($uri, $this->twoCollectionsWithOneItem());
         foreach (['products%00', 'products%FF'] as $slug) {
-            $this->json($method, str_replace('{slug}', $slug, $uri), $permission, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+            $this->json($method, str_replace('{slug}', $slug, $uri), $permission, self::body($method));
             self::assertResponseStatusCodeSame(404);
         }
     }
@@ -367,7 +398,7 @@ final class ItemApiTest extends WebTestCase
      * The links from the slug to ContentCollection do not break the API
      * documentation.
      */
-    public function testDocumentationListsTheThreeOperations(): void
+    public function testDocumentationListsTheFiveOperations(): void
     {
         $this->client->request('GET', '/api/docs.jsonopenapi', [], [], [
             'HTTP_ACCEPT' => 'application/vnd.openapi+json',
@@ -381,6 +412,8 @@ final class ItemApiTest extends WebTestCase
         self::assertSame(Item::OPERATION_GET, $openApi['paths']['/api/collections/{slug}/items/{id}']['get']['operationId'] ?? null);
         self::assertSame(Item::OPERATION_LIST, $openApi['paths']['/api/collections/{slug}/items']['get']['operationId'] ?? null);
         self::assertSame(Item::OPERATION_CREATE, $openApi['paths']['/api/collections/{slug}/items']['post']['operationId'] ?? null);
+        self::assertSame(Item::OPERATION_REPLACE, $openApi['paths']['/api/collections/{slug}/items/{id}']['put']['operationId'] ?? null);
+        self::assertSame(Item::OPERATION_DELETE, $openApi['paths']['/api/collections/{slug}/items/{id}']['delete']['operationId'] ?? null);
 
         $this->json('GET', '/api/docs.jsonld', CollectionsPermissions::ITEM_READ);
         self::assertResponseStatusCodeSame(200);
@@ -394,11 +427,22 @@ final class ItemApiTest extends WebTestCase
         return $this->item($products, $v1, ['title' => 'Chair']);
     }
 
+    /** A valid body for the methods that need one. */
+    private static function body(string $method): ?string
+    {
+        return \in_array($method, ['POST', 'PUT'], true) ? '{"data": {"title": "Table"}}' : null;
+    }
+
     private static function expand(string $uri, Item $item): string
     {
+        $id = $item->getId()->toRfc4122();
+
         return strtr($uri, [
-            '{id}' => $item->getId()->toRfc4122(),
-            '{partial}' => substr($item->getId()->toRfc4122(), 0, 8),
+            '{id}' => $id,
+            '{partial}' => substr($id, 0, 8),
+            '{almost}' => substr($id, 0, 35),
+            '{digits}' => str_replace('-', '', $id),
+            '{base58}' => $item->getId()->toBase58(),
         ]);
     }
 

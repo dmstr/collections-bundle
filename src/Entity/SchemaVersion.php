@@ -21,6 +21,7 @@ use ApiPlatform\OpenApi\Model\RequestBody;
 use ApiPlatform\OpenApi\Model\Response;
 use Dmstr\ApiPlatformUtils\Metadata\CustomAction;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
+use Dmstr\Collections\Doctrine\SchemaVersionLogEntryListener;
 use Dmstr\Collections\Schema\SchemaJson;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
@@ -28,6 +29,7 @@ use Dmstr\Collections\State\SchemaVersionProcessor;
 use Dmstr\Collections\State\SchemaVersionProvider;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use Gedmo\Mapping\Annotation as Gedmo;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Uid\Uuid;
@@ -57,6 +59,11 @@ use Symfony\Component\Uid\Uuid;
  * are part of every other answer ({@see SchemaVersionNormalizer}). Every
  * field but the number needs the permission to read, otherwise the answer to
  * a change would show it to a caller who may only write.
+ *
+ * With an audit log in the host (Gedmo Loggable), every change of number,
+ * status and schema is recorded. The collection must not be `Versioned`:
+ * its identifier would be stored as object, and no entry could be read
+ * again. {@see SchemaVersionLogEntryListener} adds it as text.
  */
 #[ApiResource(
     shortName: self::SHORT_NAME,
@@ -204,6 +211,7 @@ use Symfony\Component\Uid\Uuid;
 #[ORM\UniqueConstraint(name: 'uniq_collections_schema_version_draft', columns: ['collection_id'], options: ['where' => "((status)::text = 'draft'::text)"])]
 #[ORM\Index(name: 'idx_collections_schema_version_collection', columns: ['collection_id'])]
 #[ORM\HasLifecycleCallbacks]
+#[Gedmo\Loggable]
 class SchemaVersion
 {
     use TimestampsTrait;
@@ -269,17 +277,20 @@ class SchemaVersion
     private ContentCollection $collection;
 
     #[ORM\Column(type: Types::INTEGER)]
+    #[Gedmo\Versioned]
     #[ApiProperty(description: 'Number within the collection, starting at 1.', identifier: true)]
     #[Groups([self::GROUP_READ])]
     private int $version;
 
     #[ORM\Column(length: 16, enumType: SchemaVersionStatus::class)]
+    #[Gedmo\Versioned]
     #[ApiProperty(security: self::MAY_READ)]
     #[Groups([self::GROUP_READ])]
     private SchemaVersionStatus $status;
 
     /** The JSON text, written by {@see SchemaJson}. */
     #[ORM\Column(type: SchemaJsonType::NAME)]
+    #[Gedmo\Versioned]
     private string $schema;
 
     /**
