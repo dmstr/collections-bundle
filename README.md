@@ -2,17 +2,19 @@
 
 # dmstr/collections-bundle
 
-Symfony bundle for structured content. A collection is a named set of content addressed by a unique slug. Its structure is described by versioned JSON schemas: a new schema version starts as draft and may still change, publishing fixes it. Items are the entries of a collection; the data of each item belongs to one schema version of that collection and is stored as PostgreSQL JSONB.
+Symfony bundle for structured content. A collection is a named set of content addressed by a unique slug. Its structure is described by versioned JSON schemas: a new schema version starts as draft and may still change, publishing fixes it for good. Items are the entries of a collection; the data of each item belongs to one schema version of that collection.
 
 - [Status](#status)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Tables](#tables)
+- [Collections and schema versions](#collections-and-schema-versions)
+- [Schema rules](#schema-rules)
+- [How schemas are stored](#how-schemas-are-stored)
 - [Permissions](#permissions)
 - [Items API](#items-api)
 - [References](#references)
 - [Errors](#errors)
-- [Publishing a schema version](#publishing-a-schema-version)
 - [OpenAPI document](#openapi-document)
 - [Limits and known limitations](#limits-and-known-limitations)
 - [Development and tests](#development-and-tests)
@@ -22,7 +24,9 @@ Symfony bundle for structured content. A collection is a named set of content ad
 
 Version 0.1.0 introduced the data model and its migration: the entities `ContentCollection`, `SchemaVersion` and `Item`, the migration of their tables and the permissions.
 
-Version 0.2.0 adds the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, concrete OpenAPI paths per collection, and references from item data to entities and to items of other collections, checked at save time and kept in a reference index. Collections and schema versions are still managed in PHP only: there is no REST operation and no console command for them yet.
+Version 0.2.0 adds the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, concrete OpenAPI paths per collection, and references from item data to entities and to items of other collections, checked at save time and kept in a reference index.
+
+Not released yet: the service `CollectionLifecycle`, which creates, changes and deletes collections and takes their schemas from draft to published version, a complete check of every schema against JSON Schema draft 2020-12, and a storage that keeps schemas as written. The section Unreleased of the [changelog](./CHANGELOG.md) names what a host application has to change. Collections and schemas are still managed from PHP only: there is no REST operation and no console command for them yet.
 
 ## Requirements
 
@@ -30,9 +34,9 @@ Version 0.2.0 adds the API Platform resource `Item` (read one item, list and cre
 - Symfony 7.4 with SecurityBundle; the components `serializer`, `validator`, `property-access` and `expression-language` are required. `expression-language` is not optional: API Platform evaluates the `security` expressions of the item operations with it, and without it those operations vanish from the OpenAPI document.
 - API Platform `^4.4.8`
 - `dmstr/api-platform-utils-bundle` `^0.11.1 || ^0.12.0`: the bundle uses its OpenAPI document invalidation, which is released in 0.12.0. There is no release 0.11.1; the alternative only keeps the constraint resolvable in a project that installs a development branch of the utils-bundle under the alias `0.11.1`. It will be narrowed to `^0.12.0`.
-- `opis/json-schema` `^2.6` for the validation of item data
+- `opis/json-schema` `^2.6` for the check of schemas and the validation of item data
 - Doctrine ORM 3, DBAL 3, DoctrineBundle and DoctrineMigrationsBundle
-- PostgreSQL 16 or 17 (the bundle stores JSONB and is tested on both majors)
+- PostgreSQL 16 or 17 (the bundle uses `jsonb`, `json` and a partial unique index and is tested on both majors)
 
 ## Installation
 
@@ -53,7 +57,7 @@ return [
 
 The utils-bundle needs a credential encryption key (`dmstr_api_platform_utils.credential_encryption.key`, 32 raw bytes); see its README.
 
-The bundle prepends its Doctrine configuration, so there is nothing to add by hand: the ORM mapping `Collections` (attributes in `./src/Entity`, prefix `Dmstr\Collections\Entity`) and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
+The bundle prepends its Doctrine configuration, so there is nothing to add by hand: the ORM mapping `Collections` (attributes in `./src/Entity`, prefix `Dmstr\Collections\Entity`), the DBAL type `collections_schema_json` of the schema column and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
 
 ```bash
 bin/console doctrine:migrations:migrate
@@ -74,12 +78,139 @@ All tables carry the prefix `collections_` and a UUID primary key `id`, plus `cr
 
 | Table | Entity | Content |
 |---|---|---|
-| `collections_collection` | `ContentCollection` | `slug` (unique) and `name` |
-| `collections_schema_version` | `SchemaVersion` | `collection_id`, `version` (unique per collection), `status` (`draft` or `published`), `schema` (JSONB) |
+| `collections_collection` | `ContentCollection` | `slug` (unique, fixed), `name`, `group_name` (optional free text that groups collections in lists), `priority` (integer, position in lists, ascending, default 0) |
+| `collections_schema_version` | `SchemaVersion` | `collection_id`, `version` (unique per collection), `status` (`draft` or `published`; at most one draft per collection, a partial unique index), `schema` (`json`, see [How schemas are stored](#how-schemas-are-stored)), `revision` (counts the writes of the row; Doctrine refuses to write a version that was read at an older one) |
 | `collections_item` | `Item` | `collection_id`, `schema_version_id`, `data` (JSONB) |
 | `collections_item_reference` | `ItemReference` | the reference index: `item_id` (foreign key, `ON DELETE CASCADE`), `field_path`, `target_iri`, `target_type`, `target_identifier`, `target_collection_id` (no foreign key); unique per `item_id`, `field_path`, `target_iri`; no timestamps (see [References](#references)) |
 
 The entity is called `ContentCollection` rather than `Collection` to avoid confusion with Doctrine's `Collection` interface.
+
+## Collections and schema versions
+
+The service `Dmstr\Collections\Lifecycle\CollectionLifecycle` is the way to manage collections and their schemas. A collection is addressed by its slug and has at most one draft, whose number is one above the highest published version; discarded drafts leave no gap. The published version with the highest number is the current one: new items are validated against it and stored on it.
+
+Inject the service by its class name; it is private in the container, like every service of the bundle.
+
+```php
+use Dmstr\Collections\Lifecycle\CollectionNotFoundException;
+use Dmstr\Collections\Lifecycle\InvalidLifecycleInputException;
+use Dmstr\Collections\Lifecycle\LifecycleConflictException;
+
+// $lifecycle is the CollectionLifecycle from the container.
+try {
+    $lifecycle->createCollection('products', 'Products', group: 'Shop', priority: 10);
+
+    $draft = $lifecycle->createDraft('products', json_decode(
+        '{"type": "object", "properties": {"title": {"type": "string"}}}',
+        flags: \JSON_THROW_ON_ERROR,
+    ));
+    $token = $lifecycle->draftToken($draft); // give it to the client along with the draft
+
+    // Later, with the token the client sends back:
+    $draft = $lifecycle->replaceDraftSchema('products', $token, json_decode(
+        '{"type": "object", "properties": {"title": {"type": "string"}, "price": {"type": "number"}}, "required": ["title"]}',
+        flags: \JSON_THROW_ON_ERROR,
+    ));
+    $token = $lifecycle->draftToken($draft); // the draft has changed, and so has its token
+
+    $version = $lifecycle->publishDraft('products', $token);
+    echo $version->getVersion(); // 1
+} catch (CollectionNotFoundException $e) {
+    $status = 404;
+} catch (LifecycleConflictException $e) {
+    $status = 409;
+} catch (InvalidLifecycleInputException $e) {
+    $status = 422; // $e->getField() and, for a schema, $e->getPointer() name the place
+}
+```
+
+| Method | What it does |
+|---|---|
+| `createCollection($slug, $name, $group = null, $priority = 0)` | The slug consists of lower-case letters, digits and inner hyphens and has at most 190 characters. Name (at most 255 characters) and group (at most 190) must not be blank. |
+| `updateCollection($slug, $name = null, $group = false, $priority = null)` | Changes only the values given: `null` leaves name and priority as they are, `false` leaves the group, `null` removes the group. The slug cannot be changed, because item IRIs and references contain it. |
+| `deleteCollection($slug)` | Deletes a collection without published versions and items, together with its draft. It takes no token. |
+| `createDraft($slug, $schema = null)` | Creates the draft. Without a schema it starts as a copy of the current version. |
+| `replaceDraftSchema($slug, $token, $schema)` | Replaces the whole schema. Saving the same schema again writes nothing, and the token stays valid. |
+| `discardDraft($slug, $token)` | Deletes the draft. |
+| `publishDraft($slug, $token)` | Makes the draft the current version, for good. |
+| `draftToken($draft)` | The token of the state in which `$draft` was loaded or saved. |
+
+### Refusals
+
+A refusal is a `Dmstr\Collections\Lifecycle\LifecycleRefusedException`. Nothing was written, the entity manager stays open, and the service can be used on. The message may be shown to a client: it contains no class, no SQL and no refused or stored value. The type tells the reason and is meant for one HTTP status each:
+
+| Exception | Status | Cause |
+|---|---|---|
+| `CollectionNotFoundException` | 404 | there is no collection with this slug |
+| `LifecycleConflictException` | 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the token is outdated; a new version was published while the current one was being copied; the schema to publish equals the current version (key order counts) |
+| `InvalidLifecycleInputException` | 422 | a value or the schema is not valid; `getField()` is `slug`, `name`, `group`, `priority` or `schema`, `getPointer()` the JSON pointer of the refused part of a schema (`''` is its root), or null when the field as a whole is refused |
+
+### The draft token
+
+`replaceDraftSchema()`, `discardDraft()` and `publishDraft()` take the token of the state the caller saw, so nobody overwrites or publishes a change they have not seen. When the draft was changed, published or discarded meanwhile, the token is outdated and the call is a 409, before anything is said about the schema. A discarded and newly created draft has another token, even with the same number. The content of the token has no meaning for the caller.
+
+The service has no method to read a draft. Load it with Doctrine (`SchemaVersion` and `SchemaVersionStatus` are in `Dmstr\Collections\Entity`) and take the token from that object:
+
+```php
+$draft = $entityManager->getRepository(SchemaVersion::class)->findOneBy([
+    'collection' => $collection,
+    'status' => SchemaVersionStatus::Draft,
+]);
+$token = $lifecycle->draftToken($draft);
+```
+
+### What the caller takes care of
+
+- **Permissions.** The service checks none; whoever calls it decides who may write and publish schemas (see [Permissions](#permissions)).
+- **No open transaction.** Every writing method has a transaction of its own and throws a `\LogicException` inside another one: its commit would only be a savepoint, and the API documentation would be refreshed before the change is visible.
+- **No pending changes in the entity manager.** They would be committed along with the change, so the service throws a `\LogicException` and leaves them pending. Flush or clear them first.
+- **Any other exception** closes the entity manager, as a failed flush does. The one exception is a failed refresh of the API documentation (see [Cache and invalidation](#cache-and-invalidation)): the change is committed by then.
+
+Every write locks the collection, then the draft, and decides by what the database holds at that moment. While a write is running, saving items of the same collection waits; the check of the schema, which can take a while, runs before the locks.
+
+### SchemaVersionPublisher
+
+`Dmstr\Collections\Publish\SchemaVersionPublisher::publish(SchemaVersion $version)` publishes a draft that the caller holds as object, with the same logic; prefer `CollectionLifecycle::publishDraft()` in new code. The differences:
+
+- Every refusal is a `PublishRefusedException`, whose `getPointer()` names the refused part of the schema. It also refuses a version that is not stored yet, is published already, or was changed, published or discarded by another process since it was loaded.
+- It does not refuse pending changes of the entity manager: they are flushed along with the status, a schema changed in memory included.
+- It does not refuse an open transaction. Call it outside one all the same, for the reason above.
+
+### Published versions are immutable
+
+Items were validated against a published version and the documentation describes it, so it is never changed or deleted; a new structure is a new version. Two listeners guard this for every write through the entity manager. Both lock the row and decide by the stored status, so an object loaded before another process published the version does not get past them:
+
+- `Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard` refuses a flush that changes the schema, the status, the number or the collection of a published version.
+- `Dmstr\Collections\Doctrine\SchemaVersionDeletionGuard` refuses to delete a published version. Deleting any `SchemaVersion` through the ORM, a draft included, needs an open transaction around the flush; without one it is a `\LogicException`, because the draft could be published between the check and the deletion. After a refusal the deletion stays scheduled, so every later flush is refused as well until the entity manager is cleared.
+
+Both throw a `PublishedSchemaVersionChangedException`. DQL and direct SQL bypass the protection of published versions.
+
+## Schema rules
+
+`Dmstr\Collections\Schema\SchemaChecker` checks a schema completely each time a draft is saved and again when it is published. A schema that passes can be applied to items. A refusal names the JSON pointer of the refused part and the broken rule, never the refused value.
+
+- **Dialect:** JSON Schema draft 2020-12 only. `$schema` may be left out; if present, it stands at the root and is `https://json-schema.org/draft/2020-12/schema`, with or without a trailing `#`.
+- **Form:** the root is an object, and the schema is valid against the official meta-schema of the draft at any depth. The meta-schema is part of the bundle (`./resources/json-schema/draft-2020-12`); nothing is ever fetched. In addition `opis/json-schema` compiles every subschema, which refuses a few values the meta-schema allows, such as `"minLength": 1.0` and `"enum": []`.
+- **Size:** at most 64 KiB (65536 bytes) in the encoding it is stored in, and at most 32 nested objects and arrays, the root included.
+- **References:** `$ref` is `#` or `#/<JSON pointer>` and points to a place of the same schema where a schema stands, for example below `$defs` or `properties`. URLs, files, relative URIs, anchors (`#name`) and references to other parts such as `#/const` are refused. Recursion through properties or array items is fine; a cycle that never reaches one is refused.
+- **Refused keywords:** `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` and `$recursiveAnchor`, because they can change where a reference resolves. This check and the one of the form of `$ref` do not know where a key stands, so a property with one of these names, `$ref` included, is refused as well.
+- **Reference fields** are well-formed and in a supported place (see [Where reference fields may stand](#where-reference-fields-may-stand)).
+
+Unknown keywords (`x-…`) and unknown formats are allowed. What stands in `const`, `default`, `enum` and `examples` is data and is not checked against the meta-schema; size, depth, `$ref`, the refused keywords and the markers of reference fields are checked there as well.
+
+Schemas that were published before these rules existed stay published and are not checked again. A draft created as a copy of such a version is checked and may be refused; pass a corrected schema then.
+
+## How schemas are stored
+
+The column `schema` has the PostgreSQL type `json` and holds the text the bundle has encoded, so key order, `{}` against `[]` and `1.0` against `1` survive. The API description shows key order, `{}` and `[]` that way too, but writes `1.0` as `1`, which is the same number in JSON Schema. `json` has no equality operator: `=`, `DISTINCT` and `GROUP BY` on the column fail, and so do the operators only `jsonb` has. Cast to `jsonb` in a query that needs them.
+
+- Give schemas decoded with objects, `json_decode($json)`. PHP arrays are accepted but lossy: an empty array is `{}` at the root and `[]` everywhere else, so `'properties' => []` is refused; write `'properties' => new \stdClass()`. An array with the keys 0, 1, … is a list.
+- Read a schema with `SchemaVersion::getSchemaObject()` or `getSchemaJson()`. `getSchema()` returns PHP arrays, in which `{}` and `[]` are the same; do not save its result again.
+- Numbers beyond int64 or double are normalized by PHP.
+
+The migration `Version20261222120000` converts the column from `jsonb` and adds `revision`, `group_name`, `priority` and the unique index for drafts. When a collection has more than one draft, it stops before changing anything and names the slugs; publish or delete the surplus drafts and migrate again. Schemas saved with 0.2.0 keep their content, but what was lost when they were saved cannot be restored: the original key order, and `{}` that was stored as `[]`. The API description shows such a `[]` as `{}` where only an object can stand; validation and the schema rules take it as the array it is.
+
+Migrating down converts the column to `jsonb` again, which loses the key order for good, drops `revision`, `group_name` and `priority` with their values, and fails on a schema that contains the escaped null character `\u0000`.
 
 ## Permissions
 
@@ -87,8 +218,8 @@ The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPe
 
 | Permission | Allows | Checked |
 |---|---|---|
-| `collections:schema_write` | create collections and change the draft schema of a collection | not yet: there is no REST operation for collections and schemas |
-| `collections:schema_publish` | publish a draft schema version | not yet: `SchemaVersionPublisher` is a service without a REST operation and checks no permission; the caller is responsible |
+| `collections:schema_write` | create collections and change the draft schema of a collection | not yet: `CollectionLifecycle` is a service without a REST operation and checks no permission; the caller is responsible |
+| `collections:schema_publish` | publish a draft schema version | not yet, for the same reason |
 | `collections:item_read` | read the items of a collection | `GET /api/collections/{slug}/items` and `GET /api/collections/{slug}/items/{id}`; also when an item is saved with a reference to an item (`x-collection`, see [References](#references)) |
 | `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items` (create is the only write operation so far) |
 
@@ -173,7 +304,7 @@ A string property of the item data can reference another resource by its IRI. Th
 
 ### Where reference fields may stand
 
-A reference field stands at the root or below chains of `properties` and `items` (a single schema object, not the tuple form) to any depth; its `type` is `"string"` or `["string", "null"]`. Publishing (`SchemaVersionPublisher`, through `Dmstr\Collections\Reference\ReferenceSchemaWalker`) refuses a schema with a reference marker (`format: iri-reference`, `x-resource` or `x-collection`) anywhere else (below `$ref`, `$defs`, `oneOf`, `anyOf`, `allOf`, `not`, `if`/`then`/`else`, `additionalProperties`, `patternProperties`, `prefixItems`, tuple `items` and similar keywords, or inside values such as `default`), a field without a target or with both, an empty or non-string target, `x-resource: Item`, a missing `format: iri-reference`, another `type`, a property named `*` on the path and a field path longer than 255 bytes. Whether the named resource or collection exists is checked when an item is saved, not when the schema is published.
+A reference field stands at the root or below chains of `properties` and `items` (a single schema object, not the tuple form) to any depth; its `type` is `"string"` or `["string", "null"]`. The check of a schema (see [Schema rules](#schema-rules), here through `Dmstr\Collections\Reference\ReferenceSchemaWalker`) refuses a schema with a reference marker (`format: iri-reference`, `x-resource` or `x-collection`) anywhere else (below `$ref`, `$defs`, `oneOf`, `anyOf`, `allOf`, `not`, `if`/`then`/`else`, `additionalProperties`, `patternProperties`, `prefixItems`, tuple `items` and similar keywords, or inside values such as `default`), a field without a target or with both, an empty or non-string target, `x-resource: Item`, a missing `format: iri-reference`, another `type`, a property named `*` on the path and a field path longer than 255 bytes. Whether the named resource or collection exists is checked when an item is saved, not when the schema is saved or published.
 
 ### Checks when an item is saved
 
@@ -228,58 +359,6 @@ When `data` does not match, the answer is an API Platform validation error with 
 
 The messages describe the data only; error answers never name classes, queries or files. The other 422 cases (no published version, schema not applicable) are plain errors without `violations`.
 
-## Publishing a schema version
-
-Collections and schema versions are created with Doctrine; publishing goes through the service `Dmstr\Collections\Publish\SchemaVersionPublisher`, because it checks the schema, locks the version and refreshes the API documentation. In this release there is no REST operation for it, and the service checks no permission: whoever calls it decides who may publish.
-
-```php
-use Dmstr\Collections\Entity\ContentCollection;
-use Dmstr\Collections\Entity\SchemaVersion;
-use Dmstr\Collections\Publish\PublishRefusedException;
-use Dmstr\Collections\Publish\SchemaVersionPublisher;
-
-$collection = new ContentCollection('products', 'Products');
-$version = new SchemaVersion($collection, 1, [
-    'type' => 'object',
-    'properties' => [
-        'title' => ['type' => 'string'],
-        'price' => ['type' => 'number'],
-    ],
-    'required' => ['title'],
-]);
-$entityManager->persist($collection);
-$entityManager->persist($version);
-$entityManager->flush(); // publishing needs a stored version
-
-try {
-    $publisher->publish($version); // SchemaVersionPublisher from the container
-} catch (PublishRefusedException $e) {
-    // Nothing was written. $e->getMessage() names the version number and,
-    // for a refused part of the schema, its JSON pointer ($e->getPointer()),
-    // never the refused value, so it may be shown to a client.
-}
-```
-
-`publish()` refuses, before anything is written:
-
-- a version that is not stored yet (persisted but not flushed, or new);
-- a version that is published already, also when only its schema was changed in memory;
-- a schema larger than 64 KiB as JSON or nested deeper than 32 objects and arrays (the root counts as one);
-- a `$ref` that is not `#` or `#/<JSON pointer>`, or that points to no part of the schema itself: URLs, files, relative URIs and anchor references (`#name`) are refused, so validation never loads anything from outside;
-- the keywords `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` and `$recursiveAnchor` anywhere in the schema, because they can change where a reference resolves; refusing them is simpler to get right than checking base-URI changes, and internal references work with JSON pointers alone. The check does not know where a key stands, so a property named like one of these keywords is refused as well;
-- a schema whose root `opis/json-schema` cannot compile;
-- a malformed or misplaced reference field (see [Where reference fields may stand](#where-reference-fields-may-stand));
-- a version that another process published or whose stored schema changed since it was loaded (the row is locked with `SELECT ... FOR UPDATE` and reread).
-
-On success the status is written in a transaction, the entity manager is flushed and the transaction committed; only then the cached OpenAPI documents are invalidated, so the next document shows the new schema (see [OpenAPI document](#openapi-document)). Two consequences for the caller:
-
-- The flush writes every pending change the entity manager holds, not only the status.
-- Call `publish()` outside a transaction of your own. Inside one, its commit is only a savepoint, and the documentation would be invalidated before the data is visible to other processes.
-
-### Published versions are immutable
-
-A published version is never changed, because items were validated against it and the documentation describes it. A new structure is a new version. The entity listener `Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard` refuses every flush that changes the `schema` or the `status` of a published version with a `PublishedSchemaVersionChangedException`, which aborts the flush. It guards writes through the ORM only: DQL `UPDATE` statements and SQL bypass it.
-
 ## OpenAPI document
 
 The resource `Item` appears in the OpenAPI document with generic paths, `/api/collections/{slug}/items` and `/api/collections/{slug}/items/{id}`, whose `data` is free JSON. The decorator `Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory` adds, for every collection with a published version, concrete paths with the collection's schema:
@@ -290,31 +369,31 @@ The resource `Item` appears in the OpenAPI document with generic paths, `/api/co
 | `/api/collections/<slug>/items` | `POST` | `collections_<name>_item_create` |
 | `/api/collections/<slug>/items/{id}` | `GET` | `collections_<name>_item_get` |
 
-`<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over unchanged (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything.
+`<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over as stored, with its key order and empty objects (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that `1.0` is written as `1` and that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything; a `$ref` inside `const`, `default`, `enum`, `examples` or `example` is data and stays.
 
-Both kinds of path exist side by side for different readers. The generic paths are the real API Platform operations, valid for every collection, also one created after the document was built. The concrete paths give a client or code generator a typed operation per collection. The routing is the same: a concrete path is served by the generic route. A collection is left out when its slug is not a plain path segment (`A-Z a-z 0-9 . _ ~ -`), when its published schema breaks the publishing rules (written past the publisher), or when the concrete path already exists in the document.
+Both kinds of path exist side by side for different readers. The generic paths are the real API Platform operations, valid for every collection, also one created after the document was built. The concrete paths give a client or code generator a typed operation per collection. The routing is the same: a concrete path is served by the generic route. A collection is left out when its slug is not a plain path segment (`A-Z a-z 0-9 . _ ~ -`), when its published schema breaks the rules on size, depth, `$ref`, refused keywords or reference fields (written past the services), or when the concrete path already exists in the document.
 
 Visibility: the utils-bundle filters the document by the caller's rights. The generic paths are shown only to callers with the permission of the operation. The concrete paths map to no API Platform operation, so the filter decides them by the firewall and `access_control` of the documentation alone: every caller who may read the documentation sees them, and with them the names and schemas of all published collections, also without `collections:item_read`. Calling them still requires the permission, because they are served by the generic operations. Rights per collection are planned for a later release.
 
 ### Cache and invalidation
 
-The decorator reads the database at every build of the document. It decorates `api_platform.openapi.factory` at priority 0, inside the document cache of the utils-bundle's `SecurityFilteredOpenApiFactory` (priority -1000, outermost), so the concrete paths are part of the cached document and the database is not read per request. `SchemaVersionPublisher` invalidates that cache after its commit. This needs the defaults of the utils-bundle in the consuming project:
+The decorator reads the database at every build of the document. It decorates `api_platform.openapi.factory` at priority 0, inside the document cache of the utils-bundle's `SecurityFilteredOpenApiFactory` (priority -1000, outermost), so the concrete paths are part of the cached document and the database is not read per request. `CollectionLifecycle` (publishing a draft, renaming a collection) and `SchemaVersionPublisher` invalidate that cache after their commit. This needs the defaults of the utils-bundle in the consuming project:
 
 - `dmstr_api_platform_utils.openapi.cache_lifetime` greater than 0, and
 - `dmstr_api_platform_utils.discovery.filter_operations_by_security` set to `true`.
 
-With either changed there is no document cache: `invalidate()` does nothing, and every request builds a fresh document, which is current but reads the database each time. With a configured pool that is not tag-aware, `invalidate()` throws after the status has been committed, and the old document lives until it expires. A status written past the publisher (DQL, SQL, a plain flush) leaves the cached document stale until it expires or the next publish. A document rebuilt by a concurrent request during the invalidation can be stored as an old entry; this is a documented limit of the utils-bundle.
+With either changed there is no document cache: `invalidate()` does nothing, and every request builds a fresh document, which is current but reads the database each time. With a configured pool that is not tag-aware, `invalidate()` throws after the change has been committed, and the old document lives until it expires. A status or name written past these services (DQL, SQL, a plain flush) leaves the cached document stale until it expires or is invalidated the next time. A document rebuilt by a concurrent request during the invalidation can be stored as an old entry; this is a documented limit of the utils-bundle.
 
 ## Limits and known limitations
 
 - Request body of `POST`: at most 64 KiB (413) and at most 32 nested objects and arrays, the envelope `{"data": ...}` included (400).
-- Schema of a published version: at most 64 KiB as JSON and 32 levels; only internal `$ref`; see [Publishing](#publishing-a-schema-version).
+- Schema: at most 64 KiB as JSON and 32 levels; only internal `$ref`; see [Schema rules](#schema-rules).
 - At most 20 violations are reported per request.
 - Validation uses standard JSON Schema only: the extensions of `opis/json-schema` (filters, mappers, templates, globals, slots, pragmas, `$data`, defaults that write into the data) are switched off, and nothing is loaded from outside.
-- `opis/json-schema` compiles subschemas lazily, when validation first reaches them. Publishing compiles only the root, so a malformed subschema deeper down passes publishing and shows up as 422 when an item reaches it.
-- An empty JSON object in stored data comes back as `[]`: Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way. The OpenAPI document keeps `{}` in schemas.
+- A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
+- A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
+- Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
 - Only create is a write operation; there is no update or delete of items over REST yet, and `collections:schema_write` and `collections:schema_publish` are not checked anywhere in this release.
-- The guard of published versions does not see DQL `UPDATE` or SQL.
 - References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read`. Nothing protects a target from being deleted: its index entries stay behind as orphans. Targets with composite keys cannot be referenced. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical. There is no reverse lookup ("which items reference this target") in the API yet.
 
 ## Development and tests
@@ -335,7 +414,7 @@ vendor/bin/phpunit --testsuite unit
 vendor/bin/phpunit --testsuite integration
 ```
 
-The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, publishing and OpenAPI tests. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resource only because the bundle registers it. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the bundle permissions the user holds, comma-separated; a fail-closed test voter grants exactly those.
+The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, lifecycle, publishing and OpenAPI tests. The race tests start a second PHP process with a database connection of its own, so `proc_open` must be available. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resource only because the bundle registers it. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the bundle permissions the user holds, comma-separated; a fail-closed test voter grants exactly those.
 
 The kernel reads the server from `DATABASE_URL`; override it for another server or major version:
 

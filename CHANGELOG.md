@@ -6,6 +6,43 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+The lifecycle of collections and their schemas as a service, a complete check of every schema, and a storage that keeps schemas as written. Run the migrations after updating.
+
+### Added
+
+- `CollectionLifecycle`, the service that creates, changes and deletes collections, creates, replaces and discards their drafts and publishes them. Changing, discarding and publishing a draft take the token of the state the caller saw (`draftToken()`); an outdated token is refused. Refusals are `CollectionNotFoundException`, `LifecycleConflictException` and `InvalidLifecycleInputException` (meant for 404, 409 and 422), all of them `LifecycleRefusedException`; they write nothing and keep the entity manager open. The service refuses to run inside an open transaction or with pending changes in the entity manager. It checks no permission, and there is no REST operation yet.
+- `SchemaChecker`, the complete check of a schema: the size, depth, reference and keyword rules of 0.2.0, draft 2020-12 as the only dialect, `$ref` only to places where a schema stands, no reference cycle that never reaches a property or an array item, the official meta-schema (shipped in `./resources/json-schema/draft-2020-12`, nothing is fetched), and the compilation of every subschema.
+- `SchemaVersion::getSchemaObject()` and `getSchemaJson()`, which return the schema without loss; the constructor and `setSchema()` accept `\stdClass` besides arrays. `SchemaJson` is the one place that encodes and decodes schemas.
+- `ContentCollection` has an optional group (`getGroupName()`, `setGroupName()`) and a priority (`getPriority()`, `setPriority()`).
+- `SchemaVersionDeletionGuard`, an `onFlush` listener that refuses to delete a published version through the ORM.
+- The migration `Version20261222120000`: `schema` becomes `json`, a partial unique index allows one draft per collection, `collections_schema_version` gets `revision`, `collections_collection` gets `group_name` and `priority`. Migrating down loses the key order of the schemas and the values of the new columns, and fails on a schema that contains `\u0000`.
+
+### Changed
+
+- **BREAKING** A collection has at most one draft. The migration stops with a message naming the slugs when a collection has more, before it changes anything: publish or delete the surplus drafts, then migrate again.
+- **BREAKING** The column `collections_schema_version.schema` is `json` instead of `jsonb`, with the bundle's own DBAL type `collections_schema_json`. SQL and DQL of the host can no longer use `=`, `DISTINCT` or `GROUP BY` on it, nor operators only `jsonb` has; cast it to `jsonb` there. Key order that `jsonb` has lost, and `{}` that 0.2.0 stored as `[]`, are not restored.
+- **BREAKING** Publishing runs the complete check, so schemas 0.2.0 accepted can be refused: errors below the root, another `$schema` than draft 2020-12, a `$ref` to something that is no schema, pure reference cycles. A PHP array `'properties' => []` is a JSON list and is refused at any depth, while 0.2.0 refused it in the root schema only; write `'properties' => new \stdClass()`. Versions that are published already stay as they are.
+- **BREAKING** Publishing refuses a schema equal to the one of the current version, key order included. A host that republished unchanged schemas has to skip them.
+- **BREAKING** The constructor of `SchemaVersionPublisher` has changed. Get the service from the container instead of creating it.
+- **BREAKING** Deleting a `SchemaVersion` through the ORM needs an open transaction around the flush, drafts included, and a published version cannot be deleted that way at all. Use `CollectionLifecycle::discardDraft()` and `deleteCollection()`, or wrap the flush in a transaction.
+- **BREAKING** `SchemaVersion` has a revision for Doctrine's optimistic locking: a flush that changes a version another process has written since it was loaded fails with an `OptimisticLockException`. Reload the version and try again.
+- `SchemaVersionPublisher` shares its logic with `CollectionLifecycle::publishDraft()`: it locks the collection before the version, and an exception other than a refusal closes the entity manager.
+- `PublishedSchemaVersionGuard` refuses changes of the number and the collection of a published version as well.
+- The order of keys counts when schemas are compared: saving a schema with another key order writes the row.
+- The OpenAPI document shows the schema of a collection with its stored key order, empty objects and empty arrays.
+- `ReferenceSchemaWalker` reports at most 20 problems per schema.
+
+### Removed
+
+- **BREAKING** `ContentCollection::setSlug()`: item IRIs and references contain the slug, so it is fixed. Create a new collection instead.
+- **BREAKING** `PublishRefusedException::notCompilable()`; the refusal of the complete check, with the JSON pointer of the refused part, takes its place.
+
+### Fixed
+
+- An item saved against a schema with a pure reference cycle no longer ends the PHP process at its memory limit; the answer is 422, because the schema cannot be applied.
+- `PublishedSchemaVersionGuard` decides by the stored status, so a version loaded as draft and published by another process meanwhile can no longer be changed.
+- Properties named `0`, `1`, … reach the OpenAPI document as an object instead of a list, and a `$ref` below a property that is named like a data keyword, such as `default`, is rewritten to its place in the document.
+
 ## [0.2.0] - 2026-12-21
 
 The items API: read, list and create items below the slug of their collection, validated against the newest published schema version, plus publishing of schema versions and concrete OpenAPI paths per collection.
