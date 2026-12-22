@@ -86,6 +86,9 @@ class Item
 {
     use TimestampsTrait;
 
+    /** The reason of an outdated item that has none stored. */
+    public const string DEFAULT_STATUS_REASON = 'A newer schema version is published.';
+
     /** Name of the item operation; the item IRI is built from it. */
     public const string OPERATION_GET = 'collections_item_get';
     public const string OPERATION_LIST = 'collections_item_list';
@@ -115,6 +118,21 @@ class Item
     #[ORM\Column(type: Types::JSON, options: ['jsonb' => true])]
     #[Groups([self::GROUP_READ, self::GROUP_WRITE])]
     private array $data;
+
+    /**
+     * Why the item is still on an older schema version, null for no
+     * particular reason; {@see self::getStatusReason()} is what a caller
+     * sees. Deliberately without a native type: the OpenAPI document names
+     * the first property typed as string as the label of the resource, and
+     * would publish this internal name.
+     *
+     * @var string|null
+     */
+    #[ORM\Column(name: 'status_reason', type: Types::TEXT, nullable: true)]
+    private $statusReason = null;
+
+    /** Not stored, see {@see self::setCurrentVersion()}. */
+    private ?int $currentVersion = null;
 
     /**
      * @param array<mixed> $data
@@ -168,5 +186,37 @@ class Item
     public function setData(array $data): void
     {
         $this->data = $data;
+    }
+
+    /**
+     * Tells the item the number of the newest published schema version of its
+     * collection, null when there is none. It is not loaded with the item:
+     * set it before asking for the status, from
+     * {@see ContentCollection::getCurrentVersion()} after
+     * {@see \Dmstr\Collections\Schema\PublishedSchemaVersions::loadCurrentNumbers()}.
+     */
+    public function setCurrentVersion(?int $currentVersion): void
+    {
+        $this->currentVersion = $currentVersion;
+    }
+
+    /** Without a published version, and before {@see self::setCurrentVersion()}, an item is valid. */
+    public function getStatus(): ItemStatus
+    {
+        return null === $this->currentVersion || $this->currentVersion === $this->schemaVersion->getVersion()
+            ? ItemStatus::Valid
+            : ItemStatus::Outdated;
+    }
+
+    /** Why the item is outdated, null when it is valid; relies on {@see self::setCurrentVersion()} as the status does. */
+    public function getStatusReason(): ?string
+    {
+        return ItemStatus::Valid === $this->getStatus() ? null : $this->statusReason ?? self::DEFAULT_STATUS_REASON;
+    }
+
+    /** Stores the reason to tell while the item is outdated, null for the default one. */
+    public function setStatusReason(?string $statusReason): void
+    {
+        $this->statusReason = $statusReason;
     }
 }

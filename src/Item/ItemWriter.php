@@ -8,6 +8,7 @@ namespace Dmstr\Collections\Item;
 
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
+use Dmstr\Collections\Entity\ItemReference;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Reference\ReferenceChecker;
 use Dmstr\Collections\Reference\ReferenceEntry;
@@ -15,8 +16,12 @@ use Dmstr\Collections\Reference\ReferenceIndex;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\SchemaNotApplicableException;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query;
 use Doctrine\Persistence\ManagerRegistry;
+use Symfony\Bridge\Doctrine\Types\UuidType;
+use Symfony\Component\Uid\Uuid;
 
 /**
  * The one save path of items: validates item data, checks its references
@@ -24,29 +29,45 @@ use Doctrine\Persistence\ManagerRegistry;
  * item (the API, and services that write items directly) goes through
  * here, so the checks cannot differ between them.
  *
- * `create(ContentCollection $collection, \stdClass $data): Item` and
- * `update(Item $item, \stdClass $data): Item`
+ * `create(ContentCollection $collection, \stdClass $data): Item`,
+ * `replace(ContentCollection $collection, string $id, \stdClass $data): Item`
+ * and `update(Item $item, \stdClass $data): Item`
  *  - $data is the item data as JSON value decoded with objects
  *    (`json_decode($json, false)`), not as PHP array: only the object form
  *    tells an empty object from an empty array;
- *  - both validate against the newest published schema version of the
+ *  - all validate against the newest published schema version of the
  *    collection ({@see PublishedSchemaVersions::latestFor()}), never the
- *    item's own version; a valid update lifts the item to that version;
+ *    item's own version; a valid change lifts the item to that version and
+ *    clears the stored reason why it was outdated;
  *  - then the reference fields of that version are checked
  *    ({@see ReferenceChecker}: limits, form, permission for item targets,
  *    resolution, canonical IRI, type, single identifier);
  *  - the item and its reference index ({@see ReferenceIndex}) are written in
- *    one transaction; an update whose data and version are unchanged does
- *    not rewrite the item row, and unchanged index entries are kept.
+ *    one transaction; a change whose data and version are the stored ones
+ *    does not rewrite the item row, and unchanged index entries are kept.
  *
- * On refusal it throws {@see ItemWriteRefusedException} and writes nothing,
- * and the entity is not touched: with violations when the data does not
- * match the schema or a reference is refused, with a plain message when
- * there is no published version or the schema cannot be applied.
+ * `replace()` and `delete(ContentCollection $collection, string $id): void`
+ * take the id as {@see ItemIdPrefix} accepts it, complete or shortened, and
+ * look only in $collection. `resolve()` does only that, for a caller that
+ * has to know whether there is such an item before it reads the data.
  *
- * HTTP concerns (reading and limiting the request body, status codes, the
- * response form of errors) belong to the caller, here
- * {@see \Dmstr\Collections\State\ItemCreateProcessor}.
+ * On refusal nothing is written, and the entity shows no change that is not
+ * stored: {@see ItemWriteRefusedException} with violations when the data
+ * does not match the schema or a reference is refused, with a plain message
+ * when there is no published version or the schema cannot be applied;
+ * {@see ItemNotFoundException} and {@see AmbiguousItemIdException} for the id.
+ * The entity manager stays usable. Any other exception closes it.
+ *
+ * Several callers may change the same item at the same time: changes and
+ * deletions decide by the row they have locked. Therefore call them outside
+ * a transaction of your own, and without pending changes of the item, which
+ * are lost when it is read again.
+ *
+ * Permissions are not checked for $collection: whether the caller may write
+ * its items is up to the caller, see
+ * {@see \Dmstr\Collections\Security\CollectionAccess}. So are HTTP concerns
+ * (reading and limiting the request body, status codes, the response form of
+ * errors), here {@see \Dmstr\Collections\State\ItemCreateProcessor}.
  */
 final class ItemWriter
 {
@@ -83,26 +104,165 @@ final class ItemWriter
      * newest published schema version of its collection.
      *
      * @throws ItemWriteRefusedException when the item is not changed
+     * @throws ItemNotFoundException     when it has been deleted
      */
     public function update(Item $item, \stdClass $data): Item
     {
-        [$version, $entries] = $this->check($item->getCollection(), $data);
+        return $this->write($item->getCollection(), $item->getId(), $data);
+    }
 
-        // Compare before touching the entity: Doctrine compares with ===, and
-        // the stored JSONB comes back in another key order.
-        $newData = self::toArray($data);
-        $dataChanged = self::normalized($item->getData()) !== self::normalized($newData);
-        $versionChanged = !$item->getSchemaVersion()->getId()->equals($version->getId());
+    /**
+     * Like {@see self::update()}, for the item of $collection with $id, a
+     * complete or shortened id. It never creates an item.
+     *
+     * @throws ItemNotFoundException
+     * @throws AmbiguousItemIdException
+     * @throws ItemWriteRefusedException when the item is not changed
+     */
+    public function replace(ContentCollection $collection, string $id, \stdClass $data): Item
+    {
+        return $this->write($collection, $this->resolve($collection, $id), $data);
+    }
 
-        $this->entityManager()->wrapInTransaction(function (EntityManagerInterface $entityManager) use ($item, $version, $newData, $dataChanged, $versionChanged, $entries): void {
-            if ($versionChanged) {
-                $item->setSchemaVersion($version);
+    /**
+     * Deletes the item of $collection with $id, a complete or shortened id;
+     * its reference index entries disappear with it.
+     *
+     * @throws ItemNotFoundException
+     * @throws AmbiguousItemIdException
+     */
+    public function delete(ContentCollection $collection, string $id): void
+    {
+        $id = $this->resolve($collection, $id);
+
+        $this->transactional(static function (EntityManagerInterface $entityManager) use ($collection, $id): Item {
+            $item = self::lock($entityManager, $collection, $id);
+            // The database deletes the entries. Loaded ones must not stay
+            // managed: they would make the next flush fail on their item.
+            foreach ($entityManager->getUnitOfWork()->getIdentityMap()[ItemReference::class] ?? [] as $entry) {
+                if ($entry instanceof ItemReference && $entry->getItem() === $item) {
+                    $entityManager->detach($entry);
+                }
             }
-            if ($dataChanged) {
-                $item->setData($newData);
-            }
-            $this->referenceIndex->sync($entityManager, $item, $entries, false);
+            $entityManager->remove($item);
+            $entityManager->flush();
+
+            return $item;
         });
+    }
+
+    /**
+     * The complete id of the one item of $collection whose id is $id or
+     * starts with it. Nothing is locked, so the item may be gone right after.
+     *
+     * @throws ItemNotFoundException    also when $id is no id at all
+     * @throws AmbiguousItemIdException
+     */
+    public function resolve(ContentCollection $collection, string $id): Uuid
+    {
+        $prefix = ItemIdPrefix::tryParse($id) ?? throw new ItemNotFoundException();
+
+        $rows = $this->entityManager()
+            ->createQuery('SELECT i.id FROM '.Item::class.' i WHERE i.collection = :collection AND i.id BETWEEN :lower AND :upper')
+            ->setParameter('collection', $collection)
+            ->setParameter('lower', $prefix->lower, UuidType::NAME)
+            ->setParameter('upper', $prefix->upper, UuidType::NAME)
+            ->setMaxResults(2)
+            ->getArrayResult();
+        if (\count($rows) > 1) {
+            throw new AmbiguousItemIdException();
+        }
+
+        return $rows[0]['id'] ?? throw new ItemNotFoundException();
+    }
+
+    /**
+     * Data and references are checked before the transaction: a reference
+     * may make the database refuse a query, which is only a refused
+     * reference, but would abort the transaction. So the version may have
+     * been replaced by the time the item is locked; then all starts again.
+     * Every further round needs another published version, so it ends.
+     */
+    private function write(ContentCollection $collection, Uuid $id, \stdClass $data): Item
+    {
+        do {
+            [$version, $entries] = $this->check($collection, $data);
+            $newData = self::toArray($data);
+
+            $item = $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id, $version, $newData, $entries): ?Item {
+                $item = self::lock($entityManager, $collection, $id);
+                if (true !== $this->publishedSchemaVersions->latestFor($collection)?->getId()->equals($version->getId())) {
+                    return null;
+                }
+
+                if (!$item->getSchemaVersion()->getId()->equals($version->getId())) {
+                    $item->setSchemaVersion($version);
+                    $item->setStatusReason(null);
+                }
+                // Compare before touching the entity: Doctrine compares with
+                // ===, and the stored JSONB comes back in another key order.
+                if (self::normalized($item->getData()) !== self::normalized($newData)) {
+                    $item->setData($newData);
+                }
+                $this->referenceIndex->sync($entityManager, $item, $entries, false);
+                $entityManager->flush();
+
+                return $item;
+            });
+        } while (null === $item);
+
+        return $item;
+    }
+
+    /**
+     * Waits for other writers of the item and reads what they left. The
+     * query joins nothing, because it would lock the collection and the
+     * version as well.
+     *
+     * @throws ItemNotFoundException
+     */
+    private static function lock(EntityManagerInterface $entityManager, ContentCollection $collection, Uuid $id): Item
+    {
+        $item = $entityManager
+            ->createQuery('SELECT i FROM '.Item::class.' i WHERE i.id = :id AND i.collection = :collection')
+            ->setParameter('id', $id, UuidType::NAME)
+            ->setParameter('collection', $collection)
+            ->setHint(Query::HINT_REFRESH, true)
+            ->setLockMode(LockMode::PESSIMISTIC_WRITE)
+            ->getOneOrNullResult();
+
+        return $item instanceof Item ? $item : throw new ItemNotFoundException();
+    }
+
+    /**
+     * Runs $write in a transaction and commits it, or rolls back when it
+     * returns null, which it may do only before it changes anything. Not
+     * `wrapInTransaction()`, which closes the entity manager on every
+     * exception: a missing item is a refusal and keeps it open.
+     *
+     * @param \Closure(EntityManagerInterface): ?Item $write
+     */
+    private function transactional(\Closure $write): ?Item
+    {
+        $entityManager = $this->entityManager();
+        $connection = $entityManager->getConnection();
+
+        $connection->beginTransaction();
+        try {
+            $item = $write($entityManager);
+            null === $item ? $connection->rollBack() : $connection->commit();
+        } catch (ItemNotFoundException $e) {
+            $connection->rollBack();
+
+            throw $e;
+        } catch (\Throwable $e) {
+            $entityManager->close();
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+
+            throw $e;
+        }
 
         return $item;
     }

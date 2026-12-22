@@ -11,7 +11,10 @@ declare(strict_types=1);
  * still open.
  */
 
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Tests\Kernel\CountingInvalidator;
 use Dmstr\Collections\Tests\Kernel\LifecycleServices;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
@@ -32,6 +35,18 @@ $invalidator = new CountingInvalidator();
 $loaded = static fn (): SchemaVersion => $entityManager->getRepository(SchemaVersion::class)->findOneBy([])
     ?? throw new LogicException('There is no schema version.');
 
+// The item service of the container, called with the slug instead of the collection.
+$writer = static function () use ($kernel): ItemWriter {
+    $writer = $kernel->getContainer()->get('test.service_container')->get(ItemWriter::class);
+    assert($writer instanceof ItemWriter);
+
+    return $writer;
+};
+$collection = static fn (string $slug): ContentCollection => $entityManager->getRepository(ContentCollection::class)->findOneBy(['slug' => $slug])
+    ?? throw new LogicException('There is no such collection.');
+$item = static fn (string $id): Item => $entityManager->find(Item::class, $id)
+    ?? throw new LogicException('There is no such item.');
+
 $error = null;
 try {
     match ($call->operation) {
@@ -40,6 +55,9 @@ try {
             $entityManager->flush();
         })(),
         'ormRemove' => $entityManager->wrapInTransaction(static fn () => $entityManager->remove($loaded())),
+        'replaceItem' => $writer()->replace($collection($call->arguments[0]), $call->arguments[1], $call->arguments[2]),
+        'updateItem' => $writer()->update($item($call->arguments[0]), $call->arguments[1]),
+        'deleteItem' => $writer()->delete($collection($call->arguments[0]), $call->arguments[1]),
         default => LifecycleServices::lifecycle($registry, $invalidator)->{$call->operation}(...$call->arguments),
     };
 } catch (Throwable $e) {
