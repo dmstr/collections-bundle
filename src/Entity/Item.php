@@ -75,6 +75,9 @@ use Symfony\Component\Uid\Uuid;
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
             ],
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
+            // The filters depend on the collection, so the operation cannot
+            // declare them; a host's strict validation would refuse them all.
+            strictQueryParameterValidation: false,
             name: self::OPERATION_LIST,
         ),
         new Post(

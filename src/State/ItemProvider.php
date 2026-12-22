@@ -13,12 +13,16 @@ use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProviderInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
+use Dmstr\Collections\Filter\InvalidListParameterException;
+use Dmstr\Collections\Filter\ListCriteriaQuery;
+use Dmstr\Collections\Filter\ListCriteriaReader;
 use Dmstr\Collections\Item\AmbiguousItemIdException;
 use Dmstr\Collections\Item\ItemIdPrefix;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 
 /**
  * Reads items below the slug of their collection. A collection the caller
@@ -38,9 +42,12 @@ use Symfony\Component\HttpFoundation\Request;
  *   reference) only the complete UUID with hyphens counts: an IRI names one
  *   item for good, a shortened id may name another one tomorrow.
  * - Collection (`GET /collections/{slug}/items`): the items of that
- *   collection, oldest first, paginated as API Platform's pagination
- *   options say. An unknown slug is 404 rather than an empty list, so a
- *   client tells a missing collection from an empty one.
+ *   collection, filtered and sorted by the fields of its newest published
+ *   schema ({@see ListCriteriaReader}), otherwise oldest first, paginated as
+ *   API Platform's pagination options say. An unknown slug is 404 rather
+ *   than an empty list, so a client tells a missing collection from an empty
+ *   one. A filter that cannot be applied is 400, but only once the collection
+ *   is known to be visible, so it never tells of a hidden one.
  * - Every other method: API Platform reads before it writes when the URI has
  *   variables, so this returns the collection of the slug (404 when unknown
  *   or hidden) for {@see ItemCreateProcessor} and {@see ItemChangeProcessor}.
@@ -57,6 +64,7 @@ final class ItemProvider implements ProviderInterface
         private readonly VisibleCollections $collections,
         private readonly PaginatedQuery $paginatedQuery,
         private readonly ItemStatusLoader $statusLoader,
+        private readonly ListCriteriaReader $criteriaReader,
     ) {
     }
 
@@ -125,15 +133,22 @@ final class ItemProvider implements ProviderInterface
      */
     private function list(ContentCollection $collection, Operation $operation, array $context): Paginator|array
     {
+        try {
+            $criteria = $this->criteriaReader->read($collection, $context['filters'] ?? []);
+        } catch (InvalidListParameterException $e) {
+            throw new BadRequestHttpException($e->getMessage());
+        }
+
         $queryBuilder = $this->entityManager()->createQueryBuilder()
             ->select('i', 'v')
             ->from(Item::class, 'i')
             ->join('i.collection', 'c')
             ->join('i.schemaVersion', 'v')
             ->where('i.collection = :collection')
-            // UUID v7 ids sort by creation time.
-            ->orderBy('i.id', 'ASC')
             ->setParameter('collection', $collection);
+        ListCriteriaQuery::apply($queryBuilder, $criteria, 'i.data');
+        // UUID v7 ids sort by creation time; last, they make every order unique.
+        $queryBuilder->addOrderBy('i.id', 'ASC');
 
         return $this->paginatedQuery->run($this->collections->restrictForItems($queryBuilder, 'c'), $operation, $context);
     }
