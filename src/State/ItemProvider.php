@@ -20,8 +20,11 @@ use Symfony\Component\Uid\Uuid;
 
 /**
  * Reads items below the slug of their collection. A collection the caller
- * may not see ({@see VisibleCollections}: one without a published version)
- * is the same as an unknown slug on every path.
+ * may not see ({@see VisibleCollections}: one without a published version,
+ * or one whose read permission the caller lacks, `collections:schema_write`
+ * or not) is the same as an unknown slug on every path. References to items
+ * are resolved through this provider too, so an item the caller may not read
+ * is no valid target.
  *
  * - Item (`GET /collections/{slug}/items/{id}`): loads the item by slug and
  *   id together in one query, so an id under a foreign slug, an unknown
@@ -34,7 +37,10 @@ use Symfony\Component\Uid\Uuid;
  *   client tells a missing collection from an empty one.
  * - POST (`/collections/{slug}/items`): API Platform reads before it writes
  *   when the URI has variables, so this returns the collection of the slug
- *   (404 when unknown) for {@see ItemCreateProcessor}.
+ *   (404 when unknown or hidden) for {@see ItemCreateProcessor}. When the
+ *   caller may see it but lacks its write permission, it is 403 with the
+ *   same answer as without `collections:item_write`. Both are told before
+ *   the body is read.
  *
  * @implements ProviderInterface<Item|ContentCollection>
  */
@@ -52,11 +58,11 @@ final class ItemProvider implements ProviderInterface
         $slug = $uriVariables['slug'] ?? null;
 
         if ($operation instanceof Post) {
-            return $this->collections->find($slug) ?? throw HttpRefusal::notFound();
+            return $this->collections->findForNewItem($slug) ?? throw HttpRefusal::notFound();
         }
 
         if ($operation instanceof CollectionOperationInterface) {
-            $collection = $this->collections->find($slug) ?? throw HttpRefusal::notFound();
+            $collection = $this->collections->findForItems($slug) ?? throw HttpRefusal::notFound();
 
             return $this->list($collection, $operation, $context);
         }
@@ -75,7 +81,7 @@ final class ItemProvider implements ProviderInterface
             ->andWhere('c.slug = :slug')
             ->setParameter('id', $id, UuidType::NAME)
             ->setParameter('slug', $slug);
-        $item = $this->collections->restrict($queryBuilder, 'c')->getQuery()->getOneOrNullResult();
+        $item = $this->collections->restrictForItems($queryBuilder, 'c')->getQuery()->getOneOrNullResult();
 
         return $item instanceof Item ? $item : null;
     }
@@ -88,13 +94,14 @@ final class ItemProvider implements ProviderInterface
         $queryBuilder = $this->entityManager()->createQueryBuilder()
             ->select('i', 'v')
             ->from(Item::class, 'i')
+            ->join('i.collection', 'c')
             ->join('i.schemaVersion', 'v')
             ->where('i.collection = :collection')
             // UUID v7 ids sort by creation time.
             ->orderBy('i.id', 'ASC')
             ->setParameter('collection', $collection);
 
-        return $this->paginatedQuery->run($queryBuilder, $operation, $context);
+        return $this->paginatedQuery->run($this->collections->restrictForItems($queryBuilder, 'c'), $operation, $context);
     }
 
     /** The id as UUID, or null unless it is a complete UUID in RFC 4122 form. */

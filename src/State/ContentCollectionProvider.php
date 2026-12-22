@@ -16,7 +16,9 @@ use Dmstr\Collections\Schema\PublishedSchemaVersions;
  * Reads the collections the caller may see ({@see VisibleCollections}) with
  * the number of their current schema version: one by its slug, or the list
  * by priority, name and slug. The slug makes the order unique, so every
- * collection is on exactly one page.
+ * visible collection is on exactly one page. One without a published version
+ * or whose read permission the caller lacks is not found and not counted,
+ * except with `collections:schema_write`.
  *
  * @implements ProviderInterface<ContentCollection>
  */

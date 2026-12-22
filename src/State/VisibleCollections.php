@@ -16,18 +16,28 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
 /**
- * Reads what the caller may see of collections and their schema versions,
- * for every API operation alike:
- *  - a collection when it has a published version, or when the caller holds
- *    `collections:schema_write`;
- *  - a published version with its collection, a draft only with
- *    `collections:schema_write`.
- * What is hidden is not found, like something that does not exist. In lists
- * the condition is part of the query, otherwise the total and gaps in the
- * pages would tell of hidden entries. The permission to read at all is
- * checked by the `security` of the operation.
+ * Reads what the caller may see of collections, their schema versions and
+ * their items, for every API operation alike. There are two views:
+ *  - Collections and schema versions ({@see self::find()},
+ *    {@see self::restrict()}): a collection when it has a published version
+ *    and the caller passes its read permission, or when the caller holds
+ *    `collections:schema_write`; a published version with its collection, a
+ *    draft only with `collections:schema_write`.
+ *  - Items ({@see self::findForItems()}, {@see self::restrictForItems()},
+ *    {@see self::findForNewItem()}): the caller must always pass the read
+ *    permission of the collection. `collections:schema_write` shows the
+ *    items of a collection without a published version, but never replaces
+ *    that permission: who maintains collections may correct the permission,
+ *    not read what it protects.
+ *
+ * What is hidden is not found, like something that does not exist. The
+ * conditions are part of every query: in lists the total and gaps in the
+ * pages would tell of hidden entries otherwise, and an entity loaded earlier
+ * may hold permissions that have changed since. The permission to read or
+ * write at all is checked by the `security` of the operation.
  */
 final class VisibleCollections
 {
@@ -42,37 +52,54 @@ final class VisibleCollections
     /** The collection with this slug, or null when it is unknown or hidden. */
     public function find(mixed $slug): ?ContentCollection
     {
-        if (!self::isSlug($slug)) {
+        return $this->one($this->query(), $slug)[0] ?? null;
+    }
+
+    /** The collection with this slug whose items the caller may see, or null when it is unknown or hidden. */
+    public function findForItems(mixed $slug): ?ContentCollection
+    {
+        return $this->one($this->restrictForItems($this->collections(), 'c'), $slug)[0] ?? null;
+    }
+
+    /**
+     * The collection with this slug for a new item, or null when it is
+     * unknown or hidden. Creating items needs no `collections:item_read`,
+     * but the read permission of the collection: otherwise the refusal would
+     * reveal a collection the caller must not discover.
+     *
+     * @throws AccessDeniedException when the caller may see the collection, but not write its items
+     */
+    public function findForNewItem(mixed $slug): ?ContentCollection
+    {
+        $found = $this->one($this->restrictForItems($this->collections(), 'c'), $slug);
+        if (null === $found) {
             return null;
         }
 
-        $collection = $this->query()
-            ->andWhere('c.slug = :slug')
-            ->setParameter('slug', $slug)
-            ->getQuery()
-            ->getOneOrNullResult();
+        [$collection, $readPermission, $writePermission] = $found;
+        if (!$this->access->canWrite($readPermission, $writePermission)) {
+            throw new AccessDeniedException();
+        }
 
-        return $collection instanceof ContentCollection ? $collection : null;
+        return $collection;
     }
 
     /** The visible collections (alias `c`), without an order. */
     public function query(): QueryBuilder
     {
-        return $this->restrict($this->entityManager()->createQueryBuilder()
-            ->select('c')
-            ->from(ContentCollection::class, 'c'), 'c');
+        return $this->restrict($this->collections(), 'c');
     }
 
     /** Limits $queryBuilder to visible collections; $alias is that of the {@see ContentCollection}. */
     public function restrict(QueryBuilder $queryBuilder, string $alias): QueryBuilder
     {
-        if ($this->showsUnpublished()) {
-            return $queryBuilder;
-        }
+        return $this->showsUnpublished() ? $queryBuilder : $this->restrictToReadable($this->restrictToPublished($queryBuilder, $alias), $alias);
+    }
 
-        return $queryBuilder
-            ->andWhere('EXISTS (SELECT visible.id FROM '.SchemaVersion::class.' visible WHERE visible.collection = '.$alias.' AND visible.status = :visibleStatus)')
-            ->setParameter('visibleStatus', SchemaVersionStatus::Published);
+    /** Limits $queryBuilder to collections whose items are visible; $alias is that of the {@see ContentCollection}. */
+    public function restrictForItems(QueryBuilder $queryBuilder, string $alias): QueryBuilder
+    {
+        return $this->restrictToReadable($this->showsUnpublished() ? $queryBuilder : $this->restrictToPublished($queryBuilder, $alias), $alias);
     }
 
     /** The version of a visible $collection with this number, or null when it is unknown or a hidden draft. */
@@ -119,6 +146,7 @@ final class VisibleCollections
             $queryBuilder
                 ->andWhere('v.status = :visibleStatus')
                 ->setParameter('visibleStatus', SchemaVersionStatus::Published);
+            $this->restrictToReadable($queryBuilder->join('v.collection', 'c'), 'c');
         }
 
         return $queryBuilder;
@@ -148,6 +176,57 @@ final class VisibleCollections
         }
 
         return (int) $version <= self::MAX_VERSION ? (int) $version : null;
+    }
+
+    private function collections(): QueryBuilder
+    {
+        return $this->entityManager()->createQueryBuilder()
+            ->select('c')
+            ->from(ContentCollection::class, 'c');
+    }
+
+    /**
+     * The collection (alias `c` in $queryBuilder) with this slug and its two
+     * permissions as the database holds them. The entity does not tell them:
+     * one that was loaded before keeps its old values.
+     *
+     * @return array{ContentCollection, ?string, ?string}|null
+     */
+    private function one(QueryBuilder $queryBuilder, mixed $slug): ?array
+    {
+        if (!self::isSlug($slug)) {
+            return null;
+        }
+
+        $row = $queryBuilder
+            ->addSelect('c.readPermission AS readPermission', 'c.writePermission AS writePermission')
+            ->andWhere('c.slug = :slug')
+            ->setParameter('slug', $slug)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return \is_array($row) && $row[0] instanceof ContentCollection ? [$row[0], $row['readPermission'], $row['writePermission']] : null;
+    }
+
+    private function restrictToPublished(QueryBuilder $queryBuilder, string $alias): QueryBuilder
+    {
+        return $queryBuilder
+            ->andWhere('EXISTS (SELECT visible.id FROM '.SchemaVersion::class.' visible WHERE visible.collection = '.$alias.' AND visible.status = :visibleStatus)')
+            ->setParameter('visibleStatus', SchemaVersionStatus::Published);
+    }
+
+    /** {@see CollectionAccess::passesRead()} as condition of a query. */
+    private function restrictToReadable(QueryBuilder $queryBuilder, string $alias): QueryBuilder
+    {
+        $granted = $this->access->grantedPermissions();
+        if ([] === $granted) {
+            // `IN ()` is no valid SQL.
+            return $queryBuilder->andWhere($alias.'.readPermission IS NULL');
+        }
+
+        return $queryBuilder
+            ->andWhere('('.$alias.'.readPermission IS NULL OR '.$alias.'.readPermission IN (:grantedPermissions))')
+            ->setParameter('grantedPermissions', $granted);
     }
 
     private function showsUnpublished(): bool
