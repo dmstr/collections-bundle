@@ -39,6 +39,9 @@ class SchemaVersion
 {
     use TimestampsTrait;
 
+    /** Name of this class as API resource. */
+    public const string SHORT_NAME = 'SchemaVersion';
+
     #[ORM\Id]
     #[ORM\Column(type: UuidType::NAME)]
     private Uuid $id;

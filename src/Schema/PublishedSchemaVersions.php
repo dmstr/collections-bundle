@@ -9,6 +9,7 @@ namespace Dmstr\Collections\Schema;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -69,6 +70,36 @@ final class PublishedSchemaVersions
             \is_array($versions) ? $versions : [],
             static fn (mixed $version): bool => $version instanceof SchemaVersion,
         ));
+    }
+
+    /**
+     * Sets {@see ContentCollection::getCurrentVersion()} of every given
+     * collection, with one query for all of them that reads no schema.
+     *
+     * @param iterable<ContentCollection> $collections
+     */
+    public function loadCurrentNumbers(iterable $collections): void
+    {
+        $byId = [];
+        foreach ($collections as $collection) {
+            $byId[$collection->getId()->toRfc4122()] = $collection;
+        }
+        if ([] === $byId) {
+            return;
+        }
+
+        $rows = $this->entityManager()->createQuery(
+            'SELECT IDENTITY(v.collection) AS collection, MAX(v.version) AS version FROM '.SchemaVersion::class.' v'
+            .' WHERE v.collection IN (:collections) AND v.status = :published GROUP BY v.collection',
+        )
+            ->setParameter('collections', array_keys($byId), ArrayParameterType::STRING)
+            ->setParameter('published', SchemaVersionStatus::Published)
+            ->getArrayResult();
+
+        $numbers = array_column($rows, 'version', 'collection');
+        foreach ($byId as $id => $collection) {
+            $collection->setCurrentVersion(isset($numbers[$id]) ? (int) $numbers[$id] : null);
+        }
     }
 
     private function entityManager(): EntityManagerInterface

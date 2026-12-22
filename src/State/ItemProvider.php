@@ -10,19 +10,18 @@ use ApiPlatform\Doctrine\Orm\Paginator;
 use ApiPlatform\Metadata\CollectionOperationInterface;
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\Metadata\Post;
-use ApiPlatform\State\Pagination\Pagination;
 use ApiPlatform\State\ProviderInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\ORM\Tools\Pagination\Paginator as DoctrinePaginator;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Bridge\Doctrine\Types\UuidType;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * Reads items below the slug of their collection.
+ * Reads items below the slug of their collection. A collection the caller
+ * may not see ({@see VisibleCollections}: one without a published version)
+ * is the same as an unknown slug on every path.
  *
  * - Item (`GET /collections/{slug}/items/{id}`): loads the item by slug and
  *   id together in one query, so an id under a foreign slug, an unknown
@@ -43,33 +42,31 @@ final class ItemProvider implements ProviderInterface
 {
     public function __construct(
         private readonly ManagerRegistry $registry,
-        private readonly Pagination $pagination,
+        private readonly VisibleCollections $collections,
+        private readonly PaginatedQuery $paginatedQuery,
     ) {
     }
 
     public function provide(Operation $operation, array $uriVariables = [], array $context = []): object|array|null
     {
         $slug = $uriVariables['slug'] ?? null;
-        if (!\is_string($slug)) {
-            return null;
-        }
 
         if ($operation instanceof Post) {
-            return $this->collection($slug) ?? throw new NotFoundHttpException('Not Found');
+            return $this->collections->find($slug) ?? throw HttpRefusal::notFound();
         }
 
         if ($operation instanceof CollectionOperationInterface) {
-            $collection = $this->collection($slug) ?? throw new NotFoundHttpException('Not Found');
+            $collection = $this->collections->find($slug) ?? throw HttpRefusal::notFound();
 
             return $this->list($collection, $operation, $context);
         }
 
         $id = self::uuid($uriVariables['id'] ?? null);
-        if (null === $id) {
+        if (null === $id || !VisibleCollections::isSlug($slug)) {
             return null;
         }
 
-        $item = $this->entityManager()->createQueryBuilder()
+        $queryBuilder = $this->entityManager()->createQueryBuilder()
             ->select('i', 'c', 'v')
             ->from(Item::class, 'i')
             ->join('i.collection', 'c')
@@ -77,9 +74,8 @@ final class ItemProvider implements ProviderInterface
             ->where('i.id = :id')
             ->andWhere('c.slug = :slug')
             ->setParameter('id', $id, UuidType::NAME)
-            ->setParameter('slug', $slug)
-            ->getQuery()
-            ->getOneOrNullResult();
+            ->setParameter('slug', $slug);
+        $item = $this->collections->restrict($queryBuilder, 'c')->getQuery()->getOneOrNullResult();
 
         return $item instanceof Item ? $item : null;
     }
@@ -98,25 +94,7 @@ final class ItemProvider implements ProviderInterface
             ->orderBy('i.id', 'ASC')
             ->setParameter('collection', $collection);
 
-        if (!$this->pagination->isEnabled($operation, $context)) {
-            $items = $queryBuilder->getQuery()->getResult();
-
-            return \is_array($items) ? $items : [];
-        }
-
-        $queryBuilder
-            ->setFirstResult($this->pagination->getOffset($operation, $context))
-            ->setMaxResults($this->pagination->getLimit($operation, $context));
-
-        // No to-many join, so the paginator needs no DISTINCT sub-query.
-        return new Paginator(new DoctrinePaginator($queryBuilder->getQuery(), false));
-    }
-
-    private function collection(string $slug): ?ContentCollection
-    {
-        $collection = $this->entityManager()->getRepository(ContentCollection::class)->findOneBy(['slug' => $slug]);
-
-        return $collection instanceof ContentCollection ? $collection : null;
+        return $this->paginatedQuery->run($queryBuilder, $operation, $context);
     }
 
     /** The id as UUID, or null unless it is a complete UUID in RFC 4122 form. */

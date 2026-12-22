@@ -158,6 +158,24 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         self::assertSame(SchemaVersionStatus::Draft, $this->entityManager()->find(SchemaVersion::class, $refused->getId())?->getStatus());
     }
 
+    public function testRenamingOverRestRefreshesTheDocumentAndARefusalDoesNot(): void
+    {
+        [, $v1] = $this->collection('products', self::SCHEMA_V1);
+        $this->publisher()->publish($this->stored($v1));
+        self::assertStringContainsString('"Products"', $this->listSummary());
+
+        // Written past the service: shows whether the document is built anew.
+        TestDatabase::connection($this->client->getKernel())->executeStatement("UPDATE collections_collection SET name = 'Unseen'");
+        self::assertSame(422, $this->patch('products', '{"name": " "}'));
+        self::assertSame(422, $this->patch('products', '{"name": "Goods", "slug": "goods"}'));
+        self::assertSame(404, $this->patch('missing', '{"name": "Goods"}'));
+        self::assertSame(403, $this->patch('products', '{"name": "Goods"}', CollectionsPermissions::ITEM_WRITE));
+        self::assertStringContainsString('"Products"', $this->listSummary());
+
+        self::assertSame(200, $this->patch('products', '{"name": "Goods"}'));
+        self::assertStringContainsString('"Goods"', $this->listSummary());
+    }
+
     /**
      * Two collections, one with internal references and a slug with a
      * dash: unique operationIds, the generic paths still there, and every
@@ -196,8 +214,13 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
                 }
             }
         }
-        self::assertCount(9, $operationIds);
         self::assertSame($operationIds, array_values(array_unique($operationIds)));
+        // The generic item operations and those of each collection, nothing else of this form.
+        self::assertEqualsCanonicalizing([
+            Item::OPERATION_GET, Item::OPERATION_LIST, Item::OPERATION_CREATE,
+            'collections_products_item_get', 'collections_products_item_list', 'collections_products_item_create',
+            'collections_my_shop_item_get', 'collections_my_shop_item_list', 'collections_my_shop_item_create',
+        ], array_values(preg_grep('/_item_/', $operationIds) ?: []));
 
         $references = self::references($document);
         self::assertContains('#/components/schemas/CollectionsItemData.my_shop/$defs/price', $references);
@@ -269,6 +292,24 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         $this->publisher()->publish($this->version('products', 2, self::SCHEMA_V2));
 
         self::assertSame(2, $this->createItem('{"data": {"title": "Table", "price": 3}}')['schemaVersion'] ?? null);
+    }
+
+    private function listSummary(): string
+    {
+        return $this->document()['paths'][self::LIST_PATH]['get']['summary'];
+    }
+
+    /** Sends a PATCH of the collection and returns the status. */
+    private function patch(string $slug, string $content, string $permissions = CollectionsPermissions::SCHEMA_WRITE): int
+    {
+        $this->client->request('PATCH', '/api/collections/'.$slug, [], [], [
+            'HTTP_ACCEPT' => 'application/ld+json',
+            'CONTENT_TYPE' => 'application/merge-patch+json',
+            'HTTP_X_TEST_USER' => 'alice',
+            'HTTP_X_TEST_PERMISSIONS' => $permissions,
+        ], $content);
+
+        return $this->client->getResponse()->getStatusCode();
     }
 
     /** @return array<mixed> */

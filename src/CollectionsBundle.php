@@ -27,8 +27,12 @@ use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\State\ContentCollectionProcessor;
+use Dmstr\Collections\State\ContentCollectionProvider;
 use Dmstr\Collections\State\ItemCreateProcessor;
 use Dmstr\Collections\State\ItemProvider;
+use Dmstr\Collections\State\PaginatedQuery;
+use Dmstr\Collections\State\VisibleCollections;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
@@ -53,6 +57,9 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
+ *  - the API resource `ContentCollection` below `/collections` with its
+ *    provider and processor; what a caller sees of collections and items is
+ *    decided by {@see VisibleCollections};
  *  - the {@see SchemaChecker}, the complete check of a schema;
  *  - the {@see CollectionLifecycle}, the one way to create, change and
  *    delete collections and to take their schemas from draft to published
@@ -116,9 +123,15 @@ final class CollectionsBundle extends AbstractBundle
                 service(ReferenceIndex::class),
             ]);
 
+        // What the API shows of collections, the same for every resource.
+        $services->set(VisibleCollections::class)
+            ->args([service('doctrine'), service('security.authorization_checker')]);
+        $services->set(PaginatedQuery::class)
+            ->args([service('api_platform.pagination')]);
+
         // API Platform state of the resource Item.
         $services->set(ItemProvider::class)
-            ->args([service('doctrine'), service('api_platform.pagination')])
+            ->args([service('doctrine'), service(VisibleCollections::class), service(PaginatedQuery::class)])
             ->tag('api_platform.state_provider');
         $services->set(ItemCreateProcessor::class)
             ->args([service(ItemWriter::class)])
@@ -138,6 +151,14 @@ final class CollectionsBundle extends AbstractBundle
                 service(DraftPublication::class),
                 service(SchemaChecker::class),
             ]);
+
+        // API Platform state of the resource ContentCollection.
+        $services->set(ContentCollectionProvider::class)
+            ->args([service(VisibleCollections::class), service(PublishedSchemaVersions::class), service(PaginatedQuery::class)])
+            ->tag('api_platform.state_provider');
+        $services->set(ContentCollectionProcessor::class)
+            ->args([service(CollectionLifecycle::class), service(PublishedSchemaVersions::class)])
+            ->tag('api_platform.state_processor');
 
         // Publishing, immutability of published versions and the API documentation per collection.
         $services->set(SchemaVersionPublisher::class)
