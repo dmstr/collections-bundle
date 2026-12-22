@@ -15,11 +15,11 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemCreateProcessor;
+use Dmstr\Collections\Tests\Kernel\ApiRequests;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Uid\Uuid;
 
@@ -31,6 +31,8 @@ use Symfony\Component\Uid\Uuid;
 #[Group('database')]
 final class ItemApiTest extends WebTestCase
 {
+    use ApiRequests;
+
     private const array SCHEMA_V1 = [
         '$schema' => 'https://json-schema.org/draft/2020-12/schema',
         'type' => 'object',
@@ -45,8 +47,6 @@ final class ItemApiTest extends WebTestCase
         'properties' => ['title' => ['type' => 'integer'], 'price' => ['type' => 'number']],
         'required' => ['title', 'price'],
     ];
-
-    private KernelBrowser $client;
 
     protected function setUp(): void
     {
@@ -213,11 +213,75 @@ final class ItemApiTest extends WebTestCase
     {
         $this->collection('products', [self::SCHEMA_V1], 0);
 
-        $body = $this->json('POST', '/api/collections/products/items', CollectionsPermissions::ITEM_WRITE, '{"data": {"title": "Chair"}}');
+        // Only who may change collections learns that this one exists.
+        $this->json('POST', '/api/collections/products/items', CollectionsPermissions::ITEM_WRITE, '{"data": {"title": "Chair"}}');
+        self::assertResponseStatusCodeSame(404);
 
+        $body = $this->json('POST', '/api/collections/products/items', CollectionsPermissions::ITEM_WRITE.','.CollectionsPermissions::SCHEMA_WRITE, '{"data": {"title": "Chair"}}');
         self::assertResponseStatusCodeSame(422);
         self::assertStringContainsString('no published schema version', (string) json_encode($body));
         self::assertCount(0, $this->entityManager()->getRepository(Item::class)->findAll());
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function itemOperations(): iterable
+    {
+        yield 'GET item' => ['GET', '/api/collections/{slug}/items/{id}', CollectionsPermissions::ITEM_READ];
+        yield 'GET list' => ['GET', '/api/collections/{slug}/items', CollectionsPermissions::ITEM_READ];
+        yield 'POST' => ['POST', '/api/collections/{slug}/items', CollectionsPermissions::ITEM_WRITE];
+    }
+
+    /** An item in a collection without a published version, written past the API, stays hidden with it. */
+    #[DataProvider('itemOperations')]
+    public function testUnpublishedCollectionIsLikeAnUnknownOne(string $method, string $uri, string $permission): void
+    {
+        [$collection, $draft] = $this->collection('hidden', [self::SCHEMA_V1], 0);
+        $uri = self::expand($uri, $this->item($collection, $draft, ['title' => 'Chair']));
+        $request = function (string $slug, string $permissions) use ($method, $uri): array {
+            $this->json($method, str_replace('{slug}', $slug, $uri), $permissions, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+
+            return $this->fingerprint($slug);
+        };
+
+        $unknown = $request('unknown', $permission);
+        self::assertSame(404, $unknown[0]);
+        self::assertSame($unknown, $request('hidden', $permission));
+        self::assertSame($unknown, $request('hidden', $permission.','.CollectionsPermissions::SCHEMA_PUBLISH));
+
+        self::assertSame('POST' === $method ? 422 : 200, $request('hidden', $permission.','.CollectionsPermissions::SCHEMA_WRITE)[0]);
+        self::assertCount(1, $this->entityManager()->getRepository(Item::class)->findAll());
+    }
+
+    /** Without the permission the answer is the same, whether the collection exists or not. */
+    #[DataProvider('itemOperations')]
+    public function testMissingPermissionIsToldBeforeAMissingCollection(string $method, string $uri, string $permission): void
+    {
+        $item = $this->twoCollectionsWithOneItem();
+        $this->collection('hidden', [self::SCHEMA_V1], 0);
+        $others = array_diff(CollectionsPermissions::ALL, [$permission]);
+
+        foreach ([null, '', implode(',', $others), ...$others] as $permissions) {
+            $fingerprints = [];
+            foreach (['unknown', 'hidden', 'products'] as $slug) {
+                $this->json($method, str_replace('{slug}', $slug, self::expand($uri, $item)), $permissions, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+                self::assertResponseStatusCodeSame(null === $permissions ? 401 : 403);
+                $fingerprints[] = $this->fingerprint($slug);
+            }
+            self::assertCount(1, array_unique($fingerprints, \SORT_REGULAR));
+        }
+        self::assertCount(1, $this->entityManager()->getRepository(Item::class)->findAll());
+    }
+
+    #[DataProvider('itemOperations')]
+    public function testSlugTheDatabaseCannotTakeIsNotFound(string $method, string $uri, string $permission): void
+    {
+        $uri = self::expand($uri, $this->twoCollectionsWithOneItem());
+        foreach (['products%00', 'products%FF'] as $slug) {
+            $this->json($method, str_replace('{slug}', $slug, $uri), $permission, 'POST' === $method ? '{"data": {"title": "Table"}}' : null);
+            self::assertResponseStatusCodeSame(404);
+        }
     }
 
     public function testPostIntoUnknownSlugIsNotFound(): void
@@ -300,8 +364,8 @@ final class ItemApiTest extends WebTestCase
     }
 
     /**
-     * The links from the slug to ContentCollection, which is no API
-     * resource itself, do not break the API documentation.
+     * The links from the slug to ContentCollection do not break the API
+     * documentation.
      */
     public function testDocumentationListsTheThreeOperations(): void
     {
@@ -375,42 +439,6 @@ final class ItemApiTest extends WebTestCase
         $this->entityManager()->flush();
 
         return $item;
-    }
-
-    /**
-     * Sends a JSON-LD request; $permissions null sends no `X-Test-*` header
-     * (anonymous), a string authenticates as `alice` with those permissions.
-     *
-     * @return array<mixed>
-     */
-    private function json(string $method, string $uri, ?string $permissions, ?string $content = null): array
-    {
-        $server = ['HTTP_ACCEPT' => 'application/ld+json', 'CONTENT_TYPE' => 'application/ld+json'];
-        if (null !== $permissions) {
-            $server['HTTP_X_TEST_USER'] = 'alice';
-            $server['HTTP_X_TEST_PERMISSIONS'] = $permissions;
-        }
-        $this->client->request($method, $uri, [], [], $server, $content);
-
-        $decoded = json_decode((string) $this->client->getResponse()->getContent(), true);
-
-        return \is_array($decoded) ? $decoded : [];
-    }
-
-    /**
-     * The last response body without the key `trace`, which the test kernel
-     * adds because it runs in debug mode and production never sends.
-     */
-    private function bodyWithoutTrace(): string
-    {
-        $raw = (string) $this->client->getResponse()->getContent();
-        $decoded = json_decode($raw, true);
-        if (!\is_array($decoded)) {
-            return $raw;
-        }
-        unset($decoded['trace']);
-
-        return (string) json_encode($decoded);
     }
 
     private function entityManager(): EntityManagerInterface

@@ -16,13 +16,13 @@ namespace Dmstr\Collections\Security;
  */
 final class CollectionsPermissions
 {
-    /** Create collections and change the draft schema of a collection. */
+    /** Create, change and delete collections, create, change and discard drafts, and see what is not published. */
     public const string SCHEMA_WRITE = 'collections:schema_write';
 
     /** Publish a draft schema version. */
     public const string SCHEMA_PUBLISH = 'collections:schema_publish';
 
-    /** Read the items of a collection. */
+    /** Read published collections, their schema versions and their items. */
     public const string ITEM_READ = 'collections:item_read';
 
     /** Create, update and delete the items of a collection. */

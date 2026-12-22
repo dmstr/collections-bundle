@@ -1,0 +1,173 @@
+<?php
+
+// file generated with AI assistance: Claude Opus 5.6 - [2026-12-22 14:05:31 UTC]
+
+declare(strict_types=1);
+
+namespace Dmstr\Collections\State;
+
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Dmstr\Collections\Lifecycle\CollectionInput;
+use Dmstr\Collections\Security\CollectionsPermissions;
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\QueryBuilder;
+use Doctrine\Persistence\ManagerRegistry;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
+use Symfony\Component\Security\Core\Exception\AuthenticationCredentialsNotFoundException;
+
+/**
+ * Reads what the caller may see of collections and their schema versions,
+ * for every API operation alike:
+ *  - a collection when it has a published version, or when the caller holds
+ *    `collections:schema_write`;
+ *  - a published version with its collection, a draft only with
+ *    `collections:schema_write`.
+ * What is hidden is not found, like something that does not exist. In lists
+ * the condition is part of the query, otherwise the total and gaps in the
+ * pages would tell of hidden entries. The permission to read at all is
+ * checked by the `security` of the operation.
+ */
+final class VisibleCollections
+{
+    private const int MAX_VERSION = 2147483647;
+
+    public function __construct(
+        private readonly ManagerRegistry $registry,
+        private readonly AuthorizationCheckerInterface $authorizationChecker,
+    ) {
+    }
+
+    /** The collection with this slug, or null when it is unknown or hidden. */
+    public function find(mixed $slug): ?ContentCollection
+    {
+        if (!self::isSlug($slug)) {
+            return null;
+        }
+
+        $collection = $this->query()
+            ->andWhere('c.slug = :slug')
+            ->setParameter('slug', $slug)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return $collection instanceof ContentCollection ? $collection : null;
+    }
+
+    /** The visible collections (alias `c`), without an order. */
+    public function query(): QueryBuilder
+    {
+        return $this->restrict($this->entityManager()->createQueryBuilder()
+            ->select('c')
+            ->from(ContentCollection::class, 'c'), 'c');
+    }
+
+    /** Limits $queryBuilder to visible collections; $alias is that of the {@see ContentCollection}. */
+    public function restrict(QueryBuilder $queryBuilder, string $alias): QueryBuilder
+    {
+        if ($this->showsUnpublished()) {
+            return $queryBuilder;
+        }
+
+        return $queryBuilder
+            ->andWhere('EXISTS (SELECT visible.id FROM '.SchemaVersion::class.' visible WHERE visible.collection = '.$alias.' AND visible.status = :visibleStatus)')
+            ->setParameter('visibleStatus', SchemaVersionStatus::Published);
+    }
+
+    /** The version of a visible $collection with this number, or null when it is unknown or a hidden draft. */
+    public function findVersion(ContentCollection $collection, int $number): ?SchemaVersion
+    {
+        $version = $this->versionsQuery($collection)
+            ->andWhere('v.version = :number')
+            ->setParameter('number', $number)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return $version instanceof SchemaVersion ? $version : null;
+    }
+
+    /**
+     * The status the database holds of the version with this number, null
+     * when there is none. Past the entity manager and also for a hidden
+     * draft: it decides about changes and must not be told to the caller.
+     */
+    public function storedStatus(ContentCollection $collection, int $number): ?SchemaVersionStatus
+    {
+        $row = $this->entityManager()->createQueryBuilder()
+            ->select('v.status')
+            ->from(SchemaVersion::class, 'v')
+            ->where('v.collection = :collection')
+            ->andWhere('v.version = :number')
+            ->setParameter('collection', $collection)
+            ->setParameter('number', $number)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return \is_array($row) && $row['status'] instanceof SchemaVersionStatus ? $row['status'] : null;
+    }
+
+    /** The visible versions (alias `v`) of a visible $collection, without an order. */
+    public function versionsQuery(ContentCollection $collection): QueryBuilder
+    {
+        $queryBuilder = $this->entityManager()->createQueryBuilder()
+            ->select('v')
+            ->from(SchemaVersion::class, 'v')
+            ->where('v.collection = :collection')
+            ->setParameter('collection', $collection);
+        if (!$this->showsUnpublished()) {
+            $queryBuilder
+                ->andWhere('v.status = :visibleStatus')
+                ->setParameter('visibleStatus', SchemaVersionStatus::Published);
+        }
+
+        return $queryBuilder;
+    }
+
+    /** Whether the database can be asked for $slug; it refuses some texts with an error instead of finding nothing. */
+    public static function isSlug(mixed $slug): bool
+    {
+        return \is_string($slug) && CollectionInput::isText($slug);
+    }
+
+    /**
+     * The number in the URI variable `version`, or null unless it is written
+     * as a positive integer the column can hold (`1`, not `01` or `1abc`).
+     * API Platform casts the variable to int, `1abc` to 1, so the text of
+     * the request counts when there is one.
+     *
+     * @param array<string, mixed> $uriVariables
+     * @param array<string, mixed> $context      of the provider or processor
+     */
+    public static function versionNumber(array $uriVariables, array $context): ?int
+    {
+        $request = $context['request'] ?? null;
+        $version = ($request instanceof Request ? $request->attributes->get('version') : null) ?? $uriVariables['version'] ?? null;
+        if ((!\is_string($version) && !\is_int($version)) || 1 !== preg_match('/\A[1-9][0-9]{0,9}\z/', (string) $version)) {
+            return null;
+        }
+
+        return (int) $version <= self::MAX_VERSION ? (int) $version : null;
+    }
+
+    private function showsUnpublished(): bool
+    {
+        try {
+            return $this->authorizationChecker->isGranted(CollectionsPermissions::SCHEMA_WRITE);
+        } catch (AuthenticationCredentialsNotFoundException) {
+            // No token, as on the command line or in a worker.
+            return false;
+        }
+    }
+
+    private function entityManager(): EntityManagerInterface
+    {
+        $entityManager = $this->registry->getManagerForClass(ContentCollection::class);
+        if (!$entityManager instanceof EntityManagerInterface) {
+            throw new \LogicException('No Doctrine ORM entity manager manages '.ContentCollection::class.'.');
+        }
+
+        return $entityManager;
+    }
+}

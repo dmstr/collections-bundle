@@ -38,6 +38,11 @@ final class LifecycleConflictException extends LifecycleRefusedException
         return new self('The draft was changed, published or discarded meanwhile; load the current state and try again.');
     }
 
+    public static function versionPublished(): self
+    {
+        return new self('The schema version is published and cannot be changed or deleted.');
+    }
+
     public static function currentVersionChanged(): self
     {
         return new self('A new schema version was published meanwhile; try again.');

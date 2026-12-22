@@ -15,7 +15,6 @@ use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Dmstr\Collections\Item\ItemWriter;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Component\Validator\ConstraintViolation;
@@ -24,8 +23,8 @@ use Symfony\Component\Validator\ConstraintViolationList;
 /**
  * Creates an item: `POST /collections/{slug}/items` with `{"data": {...}}`.
  *
- * The request body is untrusted, so the processor reads it itself instead
- * of deserializing it into the entity:
+ * The request body is untrusted, so the processor reads it itself
+ * ({@see JsonBody}) instead of deserializing it into the entity:
  *  - at most {@see self::MAX_BODY_BYTES} bytes are read; a larger body is
  *    413;
  *  - it is decoded with a limit of {@see self::MAX_DEPTH} nested objects
@@ -74,7 +73,7 @@ final class ItemCreateProcessor implements ProcessorInterface
         if (!$request instanceof Request) {
             throw new \LogicException('Creating an item needs the HTTP request.');
         }
-        $itemData = self::decodeBody($request);
+        $itemData = self::itemData($request);
 
         try {
             return $this->writer->create($collection, $itemData);
@@ -96,26 +95,9 @@ final class ItemCreateProcessor implements ProcessorInterface
      * {@see ItemWriter::create()} takes (only it tells an empty object from
      * an empty array).
      */
-    private static function decodeBody(Request $request): \stdClass
+    private static function itemData(Request $request): \stdClass
     {
-        $stream = $request->getContent(true);
-        $body = stream_get_contents($stream, self::MAX_BODY_BYTES + 1);
-        if (false === $body) {
-            throw new BadRequestHttpException('The request body cannot be read.');
-        }
-        if (\strlen($body) > self::MAX_BODY_BYTES) {
-            throw new HttpException(413, \sprintf('The request body is larger than %d bytes.', self::MAX_BODY_BYTES));
-        }
-
-        try {
-            // json_decode() counts a scalar as one level, so N containers need N + 1.
-            $value = json_decode($body, false, self::MAX_DEPTH + 1, \JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
-            throw new BadRequestHttpException(\JSON_ERROR_DEPTH === $e->getCode()
-                ? \sprintf('The request body is nested deeper than %d levels.', self::MAX_DEPTH)
-                : 'The request body is not valid JSON.');
-        }
-
+        $value = (new JsonBody(self::MAX_BODY_BYTES, self::MAX_DEPTH))->read($request);
         if (!$value instanceof \stdClass || ['data'] !== array_keys(get_object_vars($value)) || !$value->data instanceof \stdClass) {
             throw new BadRequestHttpException('The request body must be an object with the single key "data", whose value is an object.');
         }

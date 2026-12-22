@@ -10,7 +10,9 @@ use ApiPlatform\Metadata\IriConverterInterface;
 use ApiPlatform\Metadata\Resource\Factory\ResourceMetadataCollectionFactoryInterface;
 use ApiPlatform\Metadata\Resource\Factory\ResourceNameCollectionFactoryInterface;
 use ApiPlatform\Metadata\ResourceClassResolverInterface;
+use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
+use Dmstr\Collections\Entity\SchemaVersion;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Component\Uid\AbstractUid;
 use Symfony\Component\Uid\Uuid;
@@ -30,7 +32,9 @@ use Symfony\Component\Uid\Uuid;
  *  3. The target type matches the field: for `x-collection` an item of the
  *     collection with that slug; for `x-resource` an object whose API
  *     resource class is the one class with that short name (a short name
- *     used by several classes is refused, as is the class `Item`).
+ *     used by several classes is refused, as are the classes of this
+ *     bundle: `Item` needs `x-collection`, and a collection or schema
+ *     version may be hidden from the caller).
  *  4. The target class has exactly one Doctrine identifier, an integer, a
  *     string or a UID; composite keys are refused.
  *
@@ -75,7 +79,7 @@ final class ReferenceResolver
         } else {
             $type = (string) $field->resource;
             $class = $this->classForShortName($type);
-            if (null === $class || Item::class === $class || $object instanceof Item) {
+            if (null === $class || $object instanceof Item || $object instanceof ContentCollection || $object instanceof SchemaVersion) {
                 return null;
             }
             try {

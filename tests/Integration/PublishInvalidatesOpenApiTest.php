@@ -158,6 +158,57 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         self::assertSame(SchemaVersionStatus::Draft, $this->entityManager()->find(SchemaVersion::class, $refused->getId())?->getStatus());
     }
 
+    public function testRenamingOverRestRefreshesTheDocumentAndARefusalDoesNot(): void
+    {
+        [, $v1] = $this->collection('products', self::SCHEMA_V1);
+        $this->publisher()->publish($this->stored($v1));
+        self::assertStringContainsString('"Products"', $this->listSummary());
+
+        // Written past the service: shows whether the document is built anew.
+        TestDatabase::connection($this->client->getKernel())->executeStatement("UPDATE collections_collection SET name = 'Unseen'");
+        self::assertSame(422, $this->patch('products', '{"name": " "}'));
+        self::assertSame(422, $this->patch('products', '{"name": "Goods", "slug": "goods"}'));
+        self::assertSame(404, $this->patch('missing', '{"name": "Goods"}'));
+        self::assertSame(403, $this->patch('products', '{"name": "Goods"}', CollectionsPermissions::ITEM_WRITE));
+        self::assertStringContainsString('"Products"', $this->listSummary());
+
+        self::assertSame(200, $this->patch('products', '{"name": "Goods"}'));
+        self::assertStringContainsString('"Goods"', $this->listSummary());
+    }
+
+    public function testPublishingOverRestRefreshesTheDocumentAndARefusalDoesNot(): void
+    {
+        [, $v1] = $this->collection('products', self::SCHEMA_V1);
+        self::assertArrayNotHasKey(self::LIST_PATH, $this->document()['paths']);
+        $token = $v1->getId()->toRfc4122().'.1';
+
+        // Published past the service: shows whether the document is built anew.
+        [, $pages] = $this->collection('pages', self::SCHEMA_V1);
+        $pages->setStatus(SchemaVersionStatus::Published);
+        $this->entityManager()->flush();
+        $write = CollectionsPermissions::SCHEMA_WRITE;
+        $publish = CollectionsPermissions::SCHEMA_PUBLISH;
+        $uri = '/api/collections/products/schema-versions';
+        foreach ([
+            // Refused …
+            [403, 'POST', $uri.'/1/publish', $write, ['draftToken' => $token]],
+            [404, 'POST', $uri.'/1/publish', $publish, ['draftToken' => $token]],
+            [409, 'POST', $uri.'/1/publish', $write.','.$publish, ['draftToken' => 'outdated']],
+            [409, 'POST', $uri.'/2/publish', $write.','.$publish, ['draftToken' => $token]],
+            [422, 'POST', $uri.'/1/publish', $write.','.$publish, []],
+            [409, 'PUT', '/api/collections/pages/schema-versions/1', $write, ['draftToken' => $token, 'schema' => ['title' => 'x']]],
+            // … or only a draft: the document stays.
+            [200, 'PUT', $uri.'/1', $write, ['draftToken' => $token, 'schema' => self::SCHEMA_V2]],
+        ] as [$status, $method, $path, $permissions, $body]) {
+            self::assertSame($status, $this->send($method, $path, (string) json_encode((object) $body), $permissions));
+            self::assertArrayNotHasKey('/api/collections/pages/items', $this->document()['paths'], $status.' '.$path);
+        }
+
+        $token = $v1->getId()->toRfc4122().'.2';
+        self::assertSame(200, $this->send('POST', $uri.'/1/publish', (string) json_encode(['draftToken' => $token]), $write.','.$publish));
+        self::assertEquals(self::SCHEMA_V2, $this->dataSchema($this->document(), self::LIST_PATH, 'get'));
+    }
+
     /**
      * Two collections, one with internal references and a slug with a
      * dash: unique operationIds, the generic paths still there, and every
@@ -180,7 +231,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         $this->publisher()->publish($this->stored($products));
         $this->publisher()->publish($this->stored($shop));
 
-        $document = $this->document();
+        $document = $this->document(implode(',', CollectionsPermissions::ALL));
 
         self::assertArrayHasKey('/api/collections/{slug}/items', $document['paths']);
         self::assertArrayHasKey('/api/collections/{slug}/items/{id}', $document['paths']);
@@ -196,8 +247,14 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
                 }
             }
         }
-        self::assertCount(9, $operationIds);
         self::assertSame($operationIds, array_values(array_unique($operationIds)));
+        self::assertCount(11, preg_grep('/^collections_(collection|schema_version)_/', $operationIds) ?: []);
+        // The generic item operations and those of each collection, nothing else of this form.
+        self::assertEqualsCanonicalizing([
+            Item::OPERATION_GET, Item::OPERATION_LIST, Item::OPERATION_CREATE,
+            'collections_products_item_get', 'collections_products_item_list', 'collections_products_item_create',
+            'collections_my_shop_item_get', 'collections_my_shop_item_list', 'collections_my_shop_item_create',
+        ], array_values(preg_grep('/_item_/', $operationIds) ?: []));
 
         $references = self::references($document);
         self::assertContains('#/components/schemas/CollectionsItemData.my_shop/$defs/price', $references);
@@ -269,6 +326,30 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         $this->publisher()->publish($this->version('products', 2, self::SCHEMA_V2));
 
         self::assertSame(2, $this->createItem('{"data": {"title": "Table", "price": 3}}')['schemaVersion'] ?? null);
+    }
+
+    private function listSummary(): string
+    {
+        return $this->document()['paths'][self::LIST_PATH]['get']['summary'];
+    }
+
+    /** Sends a PATCH of the collection and returns the status. */
+    private function patch(string $slug, string $content, string $permissions = CollectionsPermissions::SCHEMA_WRITE): int
+    {
+        return $this->send('PATCH', '/api/collections/'.$slug, $content, $permissions, 'application/merge-patch+json');
+    }
+
+    /** Sends a request and returns the status. */
+    private function send(string $method, string $uri, string $content, string $permissions, string $contentType = 'application/json'): int
+    {
+        $this->client->request($method, $uri, [], [], [
+            'HTTP_ACCEPT' => 'application/ld+json',
+            'CONTENT_TYPE' => $contentType,
+            'HTTP_X_TEST_USER' => 'alice',
+            'HTTP_X_TEST_PERMISSIONS' => $permissions,
+        ], $content);
+
+        return $this->client->getResponse()->getStatusCode();
     }
 
     /** @return array<mixed> */
