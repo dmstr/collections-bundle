@@ -21,7 +21,8 @@ use Symfony\Component\HttpKernel\KernelInterface;
 /**
  * Schema and rows of the test database (tests of the group `database`).
  *
- * {@see self::migrate()} creates the schema once per PHPUnit process by
+ * {@see self::migrate()} creates the schema once per PHPUnit process and
+ * kernel environment (they share the database, but not the bundles) by
  * running the registered migrations (`doctrine:migrations:migrate`), i.e.
  * the bundle's `Dmstr\Collections\Migrations\*`; already executed
  * migrations are skipped, so a database reused between runs stays valid.
@@ -62,17 +63,21 @@ final class TestDatabase
         'fixture_pairing',
     ];
 
-    private static bool $migrated = false;
+    /** The table of the audit log, which exists once {@see TestKernel::AUDIT_ENVIRONMENT} was migrated; not the bundle's. */
+    public const string LOG_TABLE = 'dmstr_log_entries';
+
+    /** @var array<string, true> the environments whose migrations have run */
+    private static array $migrated = [];
 
     public static function migrate(KernelInterface $kernel): void
     {
-        if (self::$migrated) {
+        if (isset(self::$migrated[$kernel->getEnvironment()])) {
             return;
         }
 
         self::run($kernel);
         self::createFixtureTables($kernel);
-        self::$migrated = true;
+        self::$migrated[$kernel->getEnvironment()] = true;
     }
 
     /** Creates the tables of {@see self::FIXTURE_CLASSES} that do not exist yet. */
@@ -121,7 +126,7 @@ final class TestDatabase
             throw new \RuntimeException('Running the migrations failed: '.$display);
         }
         if (null !== $version) {
-            self::$migrated = false;
+            self::$migrated = [];
         }
 
         return $display;
@@ -142,17 +147,17 @@ final class TestDatabase
 
         $connection->executeStatement('DROP SCHEMA public CASCADE');
         $connection->executeStatement('CREATE SCHEMA public');
-        self::$migrated = false;
+        self::$migrated = [];
     }
 
     /**
      * Deletes every row of {@see self::TABLES}, children first, and of the
-     * fixture tables; missing tables are skipped.
+     * fixture tables and the audit log; missing tables are skipped.
      */
     public static function purge(Connection $connection): void
     {
         $schemaManager = $connection->createSchemaManager();
-        foreach ([...self::TABLES, ...self::FIXTURE_TABLES] as $table) {
+        foreach ([...self::TABLES, ...self::FIXTURE_TABLES, self::LOG_TABLE] as $table) {
             if ($schemaManager->tablesExist([$table])) {
                 $connection->createQueryBuilder()->delete($table)->executeStatement();
             }

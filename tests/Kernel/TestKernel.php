@@ -10,8 +10,12 @@ use ApiPlatform\Symfony\Bundle\ApiPlatformBundle;
 use Dmstr\ApiPlatformUtils\ApiPlatformUtilsBundle;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\CollectionsBundle;
+use Dmstr\DoctrineAuditLog\DoctrineAuditLogBundle;
+use Dmstr\DoctrineAuditLog\Entity\LogEntry;
 use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
 use Doctrine\Bundle\MigrationsBundle\DoctrineMigrationsBundle;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Gedmo\Loggable\Entity\MappedSuperclass\AbstractLogEntry;
 use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
@@ -66,6 +70,10 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  *   stays.
  * - Project, cache, log and config directories below the system's temp
  *   directory ({@see self::tmpDir()}), one per environment.
+ * - The environment {@see self::AUDIT_ENVIRONMENT} is a host with an audit
+ *   log: the same, plus DoctrineAuditLogBundle and what that bundle leaves
+ *   to its host ({@see self::configureAuditLog()}). It is an environment of
+ *   its own, so that every other test proves the bundle works without one.
  */
 final class TestKernel extends Kernel implements CompilerPassInterface
 {
@@ -91,6 +99,9 @@ final class TestKernel extends Kernel implements CompilerPassInterface
 
     public const string API_PREFIX = '/api';
 
+    /** `bootKernel(['environment' => TestKernel::AUDIT_ENVIRONMENT])` boots the host with an audit log. */
+    public const string AUDIT_ENVIRONMENT = 'audit';
+
     /** Test-only resources and entities ({@see \Dmstr\Collections\Tests\Fixtures\Entity}), tables `fixture_*`. */
     public const string FIXTURE_ENTITY_DIR = __DIR__.'/../Fixtures/Entity';
 
@@ -112,6 +123,9 @@ final class TestKernel extends Kernel implements CompilerPassInterface
         yield new ApiPlatformBundle();
         yield new ApiPlatformUtilsBundle();
         yield new CollectionsBundle();
+        if (self::AUDIT_ENVIRONMENT === $this->environment) {
+            yield new DoctrineAuditLogBundle();
+        }
     }
 
     /**
@@ -265,6 +279,10 @@ final class TestKernel extends Kernel implements CompilerPassInterface
             ],
         ]);
 
+        if (self::AUDIT_ENVIRONMENT === $this->environment) {
+            self::configureAuditLog($container);
+        }
+
         $services = $container->services()
             ->defaults()
             ->autowire()
@@ -278,6 +296,28 @@ final class TestKernel extends Kernel implements CompilerPassInterface
         foreach (self::HOST_PERMISSIONS as $permission) {
             $hostPermissions->tag(CollectionsBundle::PERMISSION_TAG, ['permission' => $permission]);
         }
+    }
+
+    /** DoctrineAuditLogBundle maps neither its entity nor the superclass of it, and ids are identity columns in its migration. */
+    private static function configureAuditLog(ContainerConfigurator $container): void
+    {
+        $mappings = [];
+        foreach (['AuditLog' => LogEntry::class, 'GedmoLoggable' => AbstractLogEntry::class] as $name => $class) {
+            $reflection = new \ReflectionClass($class);
+            $mappings[$name] = [
+                'type' => 'attribute',
+                'is_bundle' => false,
+                'dir' => \dirname((string) $reflection->getFileName()),
+                'prefix' => $reflection->getNamespaceName(),
+            ];
+        }
+
+        $container->extension('doctrine', [
+            'orm' => [
+                'identity_generation_preferences' => [PostgreSQLPlatform::class => 'identity'],
+                'mappings' => $mappings,
+            ],
+        ]);
     }
 
     private function configureRoutes(RoutingConfigurator $routes): void

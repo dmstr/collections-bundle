@@ -11,6 +11,7 @@ use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
 use Dmstr\Collections\Doctrine\SchemaVersionDeletionGuard;
+use Dmstr\Collections\Doctrine\SchemaVersionLogEntryListener;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Lifecycle\CollectionLifecycle;
@@ -86,7 +87,9 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    ({@see PublishedSchemaVersionGuard}, {@see SchemaVersionDeletionGuard})
  *    and the concrete item paths per published collection in the OpenAPI document
  *    ({@see CollectionItemsOpenApiFactory}), which only callers see who may
- *    use them ({@see CollectionVisibilityOpenApiFactory}).
+ *    use them ({@see CollectionVisibilityOpenApiFactory});
+ *  - the audit of schema versions through Gedmo Loggable, when the host has
+ *    an audit log ({@see SchemaVersionLogEntryListener}).
  */
 final class CollectionsBundle extends AbstractBundle
 {
@@ -215,6 +218,9 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(SchemaVersionDeletionGuard::class)
             // Late, so that deletions other listeners add are seen as well.
             ->tag('doctrine.event_listener', ['event' => 'onFlush', 'priority' => -1000]);
+        $services->set(SchemaVersionLogEntryListener::class)
+            // After Gedmo's listener (0), which creates the entries, and before the guard above.
+            ->tag('doctrine.event_listener', ['event' => 'onFlush', 'priority' => -500]);
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
             ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
