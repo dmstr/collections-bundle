@@ -10,7 +10,6 @@ use ApiPlatform\Metadata\HttpOperation;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpKernel\Exception\UnsupportedMediaTypeHttpException;
 
 /**
  * The request body of an operation that changes collections or schema
@@ -40,7 +39,7 @@ final readonly class LifecycleBody
      */
     public static function read(Request $request, HttpOperation $operation, array $keys): self
     {
-        self::assertContentType($request, $operation);
+        RequestContentType::assertAccepted($request, $operation);
 
         $value = (new JsonBody(self::MAX_BYTES, self::MAX_DEPTH))->read($request);
         if (!$value instanceof \stdClass) {
@@ -106,15 +105,5 @@ final readonly class LifecycleBody
     private function required(string $key): mixed
     {
         return $this->has($key) ? $this->values[$key] : throw HttpRefusal::invalid([$key => 'A value is required.']);
-    }
-
-    /** API Platform checks the content type only of bodies it deserializes itself. */
-    private static function assertContentType(Request $request, HttpOperation $operation): void
-    {
-        $accepted = array_merge(...array_values($operation->getInputFormats() ?? []));
-        $contentType = strtolower(trim(explode(';', (string) $request->headers->get('Content-Type'), 2)[0]));
-        if (!\in_array($contentType, $accepted, true)) {
-            throw new UnsupportedMediaTypeHttpException(\sprintf('The content type is not supported. Supported are "%s".', implode('", "', $accepted)));
-        }
     }
 }
