@@ -6,11 +6,16 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-The lifecycle of collections and their schemas as a service, a complete check of every schema, and a storage that keeps schemas as written. Run the migrations after updating.
+## [0.3.0] - 2026-12-22
+
+The lifecycle of collections and their schemas over REST and as a service, a complete check of every schema, and a storage that keeps schemas as written. Run the migrations after updating, and map `collections:schema_write` and `collections:schema_publish` to roles.
 
 ### Added
 
-- `CollectionLifecycle`, the service that creates, changes and deletes collections, creates, replaces and discards their drafts and publishes them. Changing, discarding and publishing a draft take the token of the state the caller saw (`draftToken()`); an outdated token is refused. Refusals are `CollectionNotFoundException`, `LifecycleConflictException` and `InvalidLifecycleInputException` (meant for 404, 409 and 422), all of them `LifecycleRefusedException`; they write nothing and keep the entity manager open. The service refuses to run inside an open transaction or with pending changes in the entity manager. It checks no permission, and there is no REST operation yet.
+- The API Platform resource `ContentCollection` with `GET /collections` (`collections_collection_list`), `GET /collections/{slug}` (`collections_collection_get`), `POST /collections` (`collections_collection_create`, 201), `PATCH /collections/{slug}` (`collections_collection_update`, `application/merge-patch+json`) and `DELETE /collections/{slug}` (`collections_collection_delete`, 204), below the host's route prefix. The fields are `slug`, `name`, `group`, `priority` and `currentVersion`.
+- The API Platform resource `SchemaVersion` with `GET /collections/{slug}/schema-versions` (`collections_schema_version_list`, without the schemas), `GET /collections/{slug}/schema-versions/{version}` (`collections_schema_version_get`), `POST /collections/{slug}/schema-versions` (`collections_schema_version_create`, 201), `PUT /collections/{slug}/schema-versions/{version}` (`collections_schema_version_replace`), `DELETE /collections/{slug}/schema-versions/{version}` (`collections_schema_version_discard`, 204) and `POST /collections/{slug}/schema-versions/{version}/publish` (`collections_schema_version_publish`, 200). The fields are `version`, `status`, `draftToken` (drafts only) and `schema`, which keeps its key order, empty objects and empty arrays. Changing, publishing and discarding a draft need its `draftToken`; an outdated one is 409, a missing one 422.
+- Request bodies of the new operations are limited to 256 KiB (413). Refusals are 409 for a conflict with the stored state, 415 for another content type and 422 with a `propertyPath` such as `schema/properties/title`.
+- `CollectionLifecycle`, the service that creates, changes and deletes collections, creates, replaces and discards their drafts and publishes them. Changing, discarding and publishing a draft take the token of the state the caller saw (`draftToken()`); an outdated token is refused. Refusals are `CollectionNotFoundException`, `LifecycleConflictException` and `InvalidLifecycleInputException` (meant for 404, 409 and 422), all of them `LifecycleRefusedException`; they write nothing and keep the entity manager open. The service refuses to run inside an open transaction or with pending changes in the entity manager. It checks no permission; the REST operations do.
 - `SchemaChecker`, the complete check of a schema: the size, depth, reference and keyword rules of 0.2.0, draft 2020-12 as the only dialect, `$ref` only to places where a schema stands, no reference cycle that never reaches a property or an array item, the official meta-schema (shipped in `./resources/json-schema/draft-2020-12`, nothing is fetched), and the compilation of every subschema.
 - `SchemaVersion::getSchemaObject()` and `getSchemaJson()`, which return the schema without loss; the constructor and `setSchema()` accept `\stdClass` besides arrays. `SchemaJson` is the one place that encodes and decodes schemas.
 - `ContentCollection` has an optional group (`getGroupName()`, `setGroupName()`) and a priority (`getPriority()`, `setPriority()`).
@@ -19,6 +24,10 @@ The lifecycle of collections and their schemas as a service, a complete check of
 
 ### Changed
 
+- **BREAKING** The item paths of a collection without a published schema version answer 404, like an unknown slug, to callers without `collections:schema_write`. In 0.2.0 the list was 200, usually empty, and creating an item 422. A client that relied on those answers has to treat 404 as "not available yet", or needs `collections:schema_write`, with which the answers stay as they were.
+- **BREAKING** `x-resource: ContentCollection` and `x-resource: SchemaVersion` are refused when a schema is saved or published, and at the item. In 0.2.0 the bundle had no resources with these names, so this concerns a host with a resource of its own that has one of these short names: give it another `shortName` and publish a schema version that uses the new name. Versions that are published already stay published, but these fields accept no value any more.
+- `collections:schema_write` and `collections:schema_publish` are enforced by the new operations. A host has to map them to roles, otherwise nobody can use these operations. Writing also needs `collections:item_read` in practice, because without it the answers contain no `draftToken`; publishing needs all three.
+- `collections:item_read` also allows reading collections with a published schema version and their published schemas. Check whether every role that holds it may do so.
 - **BREAKING** A collection has at most one draft. The migration stops with a message naming the slugs when a collection has more, before it changes anything: publish or delete the surplus drafts, then migrate again.
 - **BREAKING** The column `collections_schema_version.schema` is `json` instead of `jsonb`, with the bundle's own DBAL type `collections_schema_json`. SQL and DQL of the host can no longer use `=`, `DISTINCT` or `GROUP BY` on it, nor operators only `jsonb` has; cast it to `jsonb` there. Key order that `jsonb` has lost, and `{}` that 0.2.0 stored as `[]`, are not restored.
 - **BREAKING** Publishing runs the complete check, so schemas 0.2.0 accepted can be refused: errors below the root, another `$schema` than draft 2020-12, a `$ref` to something that is no schema, pure reference cycles. A PHP array `'properties' => []` is a JSON list and is refused at any depth, while 0.2.0 refused it in the root schema only; write `'properties' => new \stdClass()`. Versions that are published already stay as they are.
@@ -35,7 +44,7 @@ The lifecycle of collections and their schemas as a service, a complete check of
 ### Removed
 
 - **BREAKING** `ContentCollection::setSlug()`: item IRIs and references contain the slug, so it is fixed. Create a new collection instead.
-- **BREAKING** `PublishRefusedException::notCompilable()`; the refusal of the complete check, with the JSON pointer of the refused part, takes its place.
+- **BREAKING** `PublishRefusedException::notCompilable()`; the refusal of the complete check, with the JSON pointer of the refused part, takes its place. Code that called it has to be removed; `publish()` still throws a `PublishRefusedException`.
 
 ### Fixed
 
@@ -80,6 +89,7 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.3.0...HEAD
+[0.3.0]: https://github.com/dmstr/collections-bundle/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/dmstr/collections-bundle/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/dmstr/collections-bundle/releases/tag/0.1.0
