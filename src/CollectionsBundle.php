@@ -12,6 +12,7 @@ use Dmstr\Collections\Doctrine\SchemaJsonType;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
+use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Reference\ReferenceChecker;
 use Dmstr\Collections\Reference\ReferenceIndex;
@@ -19,6 +20,7 @@ use Dmstr\Collections\Reference\ReferenceResolver;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
+use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemCreateProcessor;
 use Dmstr\Collections\State\ItemProvider;
@@ -42,10 +44,11 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    the container tag {@see self::PERMISSION_TAG}; the host application
  *    decides which roles hold them;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
- *    provider and processor, the query {@see PublishedSchemaVersions} and
- *    the {@see ItemDataValidator} and the {@see ItemWriter}, the one save
+ *    provider and processor, the query {@see PublishedSchemaVersions}, the
+ *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
+ *  - the {@see SchemaChecker}, the complete check of a schema;
  *  - the {@see SchemaVersionPublisher}, the guard that keeps published
  *    versions immutable ({@see PublishedSchemaVersionGuard}) and the
  *    concrete item paths per published collection in the OpenAPI document
@@ -71,6 +74,7 @@ final class CollectionsBundle extends AbstractBundle
         // Schemas and validation.
         $services->set(PublishedSchemaVersions::class)
             ->args([service('doctrine')]);
+        $services->set(SchemaChecker::class);
         $services->set(ItemDataValidator::class);
         $services->set(ReferenceSchemaWalker::class);
 
@@ -119,6 +123,9 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
             ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
+        $services->set(NumberedNamesOpenApiNormalizer::class)
+            ->decorate('api_platform.openapi.normalizer')
+            ->args([service('.inner')]);
     }
 
     public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void

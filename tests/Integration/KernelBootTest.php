@@ -11,6 +11,7 @@ use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\Migrations\DependencyFactory;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
@@ -57,6 +58,12 @@ final class KernelBootTest extends KernelTestCase
             self::getContainer()->get(OpenApiDocumentInvalidatorInterface::class),
         );
         self::assertTrue(self::getContainer()->has('dmstr_api_platform_utils.cache.openapi'));
+    }
+
+    public function testRegistersTheSchemaChecker(): void
+    {
+        // Private like every service of the bundle, so the container only knows its id.
+        self::assertArrayHasKey(SchemaChecker::class, self::bootKernel()->getContainer()->getRemovedIds());
     }
 
     public function testPrependsTheOrmMapping(): void

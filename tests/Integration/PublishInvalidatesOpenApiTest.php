@@ -212,6 +212,38 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         self::assertStringContainsString('"meta":{"type":"object","properties":{}}', str_replace([' ', "\n"], '', $raw));
     }
 
+    public function testDocumentShowsTheSchemaAsStored(): void
+    {
+        $schema = '{"type":"object","required":[],"$defs":{"b":{},"a":{"$ref":"#/properties/1"}},'
+            .'"properties":{"0":{"type":"string"},"1":{"default":[],"examples":[{},[]]},"default":{"$ref":"#/$defs/a"}},'
+            .'"additionalProperties":{},"default":{"0":{},"$ref":"#/properties"},"x-note":{"list":[],"map":{}}}';
+        [, $v1] = $this->collection('products', json_decode($schema, false, 512, \JSON_THROW_ON_ERROR));
+        $this->publisher()->publish($this->stored($v1));
+
+        $base = '#/components/schemas/CollectionsItemData.products';
+        self::assertSame(
+            str_replace(['#/properties/1', '#/$defs/a'], [$base.'/properties/1', $base.'/$defs/a'], $schema),
+            $this->componentJson('CollectionsItemData.products'),
+        );
+    }
+
+    /** Version 0.2.0 stored `{}` as `[]`, and the names 0, 1, … as a list. */
+    public function testDocumentShowsObjectsLostInTheOldStorageAsObjects(): void
+    {
+        [, $v1] = $this->collection('products', []);
+        TestDatabase::connection($this->client->getKernel())->executeStatement(
+            "UPDATE collections_schema_version SET status = 'published', schema = :schema",
+            ['schema' => '{"$defs": {"a": []}, "items": [], "properties": [], "required": [], "dependentRequired": [], "patternProperties": [{"allOf": [[]]}], "additionalProperties": []}'],
+        );
+        $this->entityManager()->clear();
+        self::assertSame([], $this->stored($v1)->getSchema()['properties']);
+
+        self::assertSame(
+            '{"$defs":{"a":{}},"items":{},"properties":{},"required":[],"dependentRequired":{},"patternProperties":{"0":{"allOf":[{}]}},"additionalProperties":{}}',
+            $this->componentJson('CollectionsItemData.products'),
+        );
+    }
+
     /**
      * The concrete paths carry no permission the documentation filter
      * could check: an anonymous caller sees them, the generic ones not.
@@ -277,6 +309,15 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         self::assertIsArray($document['paths'] ?? null);
 
         return $document;
+    }
+
+    /** One component of the document with its objects, key order and empty values as sent. */
+    private function componentJson(string $name): string
+    {
+        $this->document();
+        $document = json_decode((string) $this->client->getResponse()->getContent(), false, 512, \JSON_THROW_ON_ERROR);
+
+        return json_encode($document->components->schemas->{$name}, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES);
     }
 
     /**
@@ -380,11 +421,11 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
     /**
      * A collection with one draft version 1.
      *
-     * @param array<mixed> $schema
+     * @param array<mixed>|\stdClass $schema
      *
      * @return array{ContentCollection, SchemaVersion}
      */
-    private function collection(string $slug, array $schema): array
+    private function collection(string $slug, array|\stdClass $schema): array
     {
         $collection = new ContentCollection($slug, ucfirst($slug));
         $this->entityManager()->persist($collection);
@@ -415,8 +456,8 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         return $stored;
     }
 
-    /** @param array<mixed> $schema */
-    private function persistVersion(ContentCollection $collection, int $number, array $schema): SchemaVersion
+    /** @param array<mixed>|\stdClass $schema */
+    private function persistVersion(ContentCollection $collection, int $number, array|\stdClass $schema): SchemaVersion
     {
         $version = new SchemaVersion($collection, $number, $schema);
         $this->entityManager()->persist($version);

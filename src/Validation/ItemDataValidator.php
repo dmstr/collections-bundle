@@ -8,11 +8,11 @@ namespace Dmstr\Collections\Validation;
 
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Schema\OpisSchemaLoader;
+use Dmstr\Collections\Schema\SchemaPositions;
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use Opis\JsonSchema\Errors\ValidationError;
 use Opis\JsonSchema\Exceptions\SchemaException;
-use Opis\JsonSchema\Parsers\SchemaParser;
-use Opis\JsonSchema\SchemaLoader;
 use Opis\JsonSchema\Validator;
 
 /**
@@ -22,9 +22,14 @@ use Opis\JsonSchema\Validator;
  * - Nothing is loaded from outside: the loader has no resolver, so a `$ref`
  *   to anything but the schema itself fails as {@see SchemaNotApplicableException}
  *   instead of fetching a URL or reading a file.
- * - Only standard JSON Schema: the opis extensions (filters, mappers,
- *   templates, globals, slots, pragmas, `$data`, defaults that write into
- *   the data) are switched off, so a schema means the same everywhere.
+ * - Only standard JSON Schema, without the opis extensions
+ *   ({@see OpisSchemaLoader}), so a schema means the same everywhere.
+ * - The schema is applied as stored, with its objects: `{}` is not `[]`.
+ * - A schema with a reference cycle that stays at one place of the data is
+ *   refused as {@see SchemaNotApplicableException} before opis sees it: opis
+ *   follows it until the PHP process dies at its memory limit. Versions
+ *   published with 0.2.0 may have one
+ *   ({@see SchemaPositions::findReferenceCycle()}).
  * - Every call gets a fresh loader, so a schema `$id` of one collection
  *   never resolves to the cached schema of another.
  * - Up to {@see self::MAX_ERRORS} violations are reported, each with the
@@ -38,18 +43,6 @@ final class ItemDataValidator
 {
     public const int MAX_ERRORS = 20;
 
-    private const array PARSER_OPTIONS = [
-        'allowFilters' => false,
-        'allowMappers' => false,
-        'allowTemplates' => false,
-        'allowGlobals' => false,
-        'allowDefaults' => false,
-        'allowSlots' => false,
-        'allowKeywordValidators' => false,
-        'allowPragmas' => false,
-        'allowDataKeyword' => false,
-    ];
-
     /**
      * Validates $data against the schema of $version.
      *
@@ -62,15 +55,15 @@ final class ItemDataValidator
      */
     public function validate(mixed $data, SchemaVersion $version): array
     {
-        $validator = new Validator(
-            new SchemaLoader(new SchemaParser([], self::PARSER_OPTIONS), null, false),
-            self::MAX_ERRORS,
-            false,
-        );
+        $validator = new Validator(OpisSchemaLoader::create(), self::MAX_ERRORS, false);
 
         try {
-            $schema = self::toJsonValue($version->getSchema());
-            $error = $validator->validate(self::toJsonValue($data), \is_object($schema) || \is_bool($schema) ? $schema : new \stdClass())->error();
+            $schema = $version->getSchemaObject();
+            $cycle = (new SchemaPositions($schema))->findReferenceCycle();
+            if (null !== $cycle) {
+                throw new \RuntimeException(\sprintf('The "$ref" at "%s" is part of a reference cycle.', $cycle));
+            }
+            $error = $validator->validate(self::toJsonValue($data), $schema)->error();
         } catch (SchemaException|\InvalidArgumentException|\RuntimeException|\JsonException $e) {
             throw new SchemaNotApplicableException(\sprintf('The schema version %d of this collection cannot be applied.', $version->getVersion()), 0, $e);
         }

@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 final class PublishableSchemaRulesTest extends TestCase
 {
     /**
-     * @return iterable<string, array{array<mixed>}>
+     * @return iterable<string, array{array<mixed>|\stdClass}>
      */
     public static function publishableSchemas(): iterable
     {
@@ -32,11 +32,16 @@ final class PublishableSchemaRulesTest extends TestCase
             'owner' => ['type' => ['string', 'null'], 'format' => 'iri-reference', 'x-resource' => 'User'],
             'related' => ['type' => 'array', 'items' => ['type' => 'string', 'format' => 'iri-reference', 'x-collection' => 'articles']],
         ]]];
+        yield 'objects' => [self::object('{"properties":{"0":{"$ref":"#/$defs/a%20b"},"1":{}},"$defs":{"a b":{}}}')];
+        yield 'objects, exactly the depth limit' => [self::object((string) json_encode(self::nested(PublishableSchemaRules::MAX_DEPTH)))];
+        // Counted as stored: one byte per slash, two per umlaut.
+        yield 'exactly the size limit' => [self::ofSize(PublishableSchemaRules::MAX_BYTES)];
+        yield 'objects, exactly the size limit' => [(object) self::ofSize(PublishableSchemaRules::MAX_BYTES)];
     }
 
-    /** @param array<mixed> $schema */
+    /** @param array<mixed>|\stdClass $schema */
     #[DataProvider('publishableSchemas')]
-    public function testPublishable(array $schema): void
+    public function testPublishable(array|\stdClass $schema): void
     {
         PublishableSchemaRules::assertPublishable($schema);
 
@@ -44,7 +49,7 @@ final class PublishableSchemaRulesTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{array<mixed>, ?string}>
+     * @return iterable<string, array{array<mixed>|\stdClass, ?string}>
      */
     public static function refusedSchemas(): iterable
     {
@@ -64,14 +69,22 @@ final class PublishableSchemaRulesTest extends TestCase
         yield 'keyword as property name' => [['properties' => ['$id' => ['type' => 'string']]], '/properties/$id'];
         yield 'one level too deep' => [self::nested(PublishableSchemaRules::MAX_DEPTH + 1), '/'.implode('/', array_fill(0, PublishableSchemaRules::MAX_DEPTH, 'not'))];
         yield 'too large' => [['description' => str_repeat('x', PublishableSchemaRules::MAX_BYTES)], null];
+        yield 'one byte too large' => [self::ofSize(PublishableSchemaRules::MAX_BYTES + 1), null];
+        yield 'objects, one byte too large' => [(object) self::ofSize(PublishableSchemaRules::MAX_BYTES + 1), null];
+        yield 'objects, one level too deep' => [self::object((string) json_encode(self::nested(PublishableSchemaRules::MAX_DEPTH + 1))), '/'.implode('/', array_fill(0, PublishableSchemaRules::MAX_DEPTH, 'not'))];
+        yield 'objects, refused keyword' => [self::object('{"properties":{"0":{"$id":"x"}}}'), '/properties/0/$id'];
+        yield 'objects, unresolved' => [self::object('{"items":{"$ref":"#/$defs/a"}}'), '/items/$ref'];
+        yield 'objects, malformed reference field' => [self::object('{"properties":{"owner":{"type":"string","x-resource":"User"}}}'), '/properties/owner'];
+        yield 'encoded slash' => [['$defs' => ['a' => true], '$ref' => '#/$defs%2Fa'], '/$ref'];
+        yield 'broken escape' => [['$defs' => ['a~2' => true], '$ref' => '#/$defs/a~2'], '/$ref'];
         yield 'not encodable' => [['description' => "\xB1"], null];
         yield 'malformed reference field' => [['properties' => ['owner' => ['type' => 'string', 'format' => 'iri-reference']]], '/properties/owner'];
         yield 'misplaced reference field' => [['$defs' => ['r' => ['type' => 'string', 'format' => 'iri-reference', 'x-resource' => 'User']], 'properties' => ['owner' => ['$ref' => '#/$defs/r']]], '/$defs/r'];
     }
 
-    /** @param array<mixed> $schema */
+    /** @param array<mixed>|\stdClass $schema */
     #[DataProvider('refusedSchemas')]
-    public function testRefused(array $schema, ?string $pointer): void
+    public function testRefused(array|\stdClass $schema, ?string $pointer): void
     {
         try {
             PublishableSchemaRules::assertPublishable($schema);
@@ -91,6 +104,22 @@ final class PublishableSchemaRulesTest extends TestCase
             self::assertStringContainsString('"/properties/owner"', $e->getMessage());
             self::assertStringContainsString('"x-collection"', $e->getMessage());
         }
+    }
+
+    /** @return array{description: string} $bytes bytes in the stored encoding, with characters that JSON may escape */
+    private static function ofSize(int $bytes): array
+    {
+        $text = str_repeat('ü/', 100);
+
+        return ['description' => $text.str_repeat('x', $bytes - \strlen('{"description":""}') - \strlen($text))];
+    }
+
+    private static function object(string $json): \stdClass
+    {
+        $schema = json_decode($json, false, 512, \JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(\stdClass::class, $schema);
+
+        return $schema;
     }
 
     /** @return array<mixed> $depth objects nested through `not` */
