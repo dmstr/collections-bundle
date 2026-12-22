@@ -11,13 +11,12 @@ use ApiPlatform\Metadata\IriConverterInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
-use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\LifecycleBody;
 use Dmstr\Collections\Tests\Kernel\ApiRequests;
+use Dmstr\Collections\Tests\Kernel\StoredCollections;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Dmstr\Collections\Tests\Kernel\TestSecurity;
-use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
@@ -30,6 +29,7 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 final class CollectionApiTest extends WebTestCase
 {
     use ApiRequests;
+    use StoredCollections;
 
     private const string READ = CollectionsPermissions::ITEM_READ;
     private const string WRITE = CollectionsPermissions::SCHEMA_WRITE;
@@ -390,7 +390,7 @@ final class CollectionApiTest extends WebTestCase
         $this->json('DELETE', '/api/collections/pages', self::WRITE);
 
         self::assertResponseStatusCodeSame(204);
-        self::assertSame(['collections_collection' => [], 'collections_schema_version' => []], $this->rows());
+        self::assertSame([], array_merge(...array_values($this->rows())));
     }
 
     #[DataProvider('unusableSlugs')]
@@ -504,39 +504,5 @@ final class CollectionApiTest extends WebTestCase
     private static function values(array $body): array
     {
         return [$body['name'], $body['group'], $body['priority'], $body['currentVersion']];
-    }
-
-    private function collection(string $slug, int $published = 0, bool $draft = false, ?string $name = null, ?string $group = null, int $priority = 0, bool $flush = true): ContentCollection
-    {
-        $collection = new ContentCollection($slug, $name ?? ucfirst($slug));
-        $collection->setGroupName($group);
-        $collection->setPriority($priority);
-        $this->entityManager()->persist($collection);
-        for ($number = 1; $number <= $published + ($draft ? 1 : 0); ++$number) {
-            $version = new SchemaVersion($collection, $number, ['type' => 'object']);
-            $version->setStatus($number <= $published ? SchemaVersionStatus::Published : SchemaVersionStatus::Draft);
-            $this->entityManager()->persist($version);
-        }
-        if ($flush) {
-            $this->entityManager()->flush();
-        }
-
-        return $collection;
-    }
-
-    /** @return array<string, list<array<string, mixed>>> every stored collection and version */
-    private function rows(): array
-    {
-        $connection = TestDatabase::connection($this->client->getKernel());
-
-        return [
-            'collections_collection' => $connection->fetchAllAssociative('SELECT * FROM collections_collection ORDER BY id'),
-            'collections_schema_version' => $connection->fetchAllAssociative('SELECT * FROM collections_schema_version ORDER BY id'),
-        ];
-    }
-
-    private function entityManager(): EntityManagerInterface
-    {
-        return TestDatabase::entityManager($this->client->getKernel());
     }
 }

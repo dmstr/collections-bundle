@@ -1,0 +1,64 @@
+<?php
+
+// file generated with AI assistance: Claude Opus 5.6 - [2026-12-22 14:14:40 UTC]
+
+declare(strict_types=1);
+
+namespace Dmstr\Collections\Tests\Kernel;
+
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Doctrine\ORM\EntityManagerInterface;
+
+/** Collections written past the API, and every stored row to compare. For tests with {@see ApiRequests}. */
+trait StoredCollections
+{
+    /** A collection with the published versions 1 to $published and, with $draft, the draft after them. */
+    private function collection(string $slug, int $published = 0, bool $draft = false, ?string $name = null, ?string $group = null, int $priority = 0, bool $flush = true): ContentCollection
+    {
+        $collection = new ContentCollection($slug, $name ?? ucfirst($slug));
+        $collection->setGroupName($group);
+        $collection->setPriority($priority);
+        $this->entityManager()->persist($collection);
+        for ($number = 1; $number <= $published + ($draft ? 1 : 0); ++$number) {
+            $version = new SchemaVersion($collection, $number, ['type' => 'object', 'title' => 'Version '.$number]);
+            $version->setStatus($number <= $published ? SchemaVersionStatus::Published : SchemaVersionStatus::Draft);
+            $this->entityManager()->persist($version);
+        }
+        if ($flush) {
+            $this->entityManager()->flush();
+        }
+
+        return $collection;
+    }
+
+    /** The token of the stored draft of $slug, as the API gives it to a caller who may read and write. */
+    private function draftToken(string $slug): string
+    {
+        $row = TestDatabase::connection($this->client->getKernel())->fetchAssociative(
+            "SELECT v.id, v.revision FROM collections_schema_version v JOIN collections_collection c ON c.id = v.collection_id WHERE c.slug = :slug AND v.status = 'draft'",
+            ['slug' => $slug],
+        );
+        self::assertIsArray($row);
+
+        return $row['id'].'.'.$row['revision'];
+    }
+
+    /** @return array<string, list<array<string, mixed>>> every stored row of the bundle */
+    private function rows(): array
+    {
+        $connection = TestDatabase::connection($this->client->getKernel());
+        $rows = [];
+        foreach (TestDatabase::TABLES as $table) {
+            $rows[$table] = $connection->fetchAllAssociative('SELECT * FROM '.$table.' ORDER BY id');
+        }
+
+        return $rows;
+    }
+
+    private function entityManager(): EntityManagerInterface
+    {
+        return TestDatabase::entityManager($this->client->getKernel());
+    }
+}

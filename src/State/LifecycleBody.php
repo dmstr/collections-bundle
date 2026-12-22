@@ -56,6 +56,12 @@ final readonly class LifecycleBody
         return new self($values);
     }
 
+    /** The values of the query string, for an operation without a body; other parameters are ignored. */
+    public static function query(Request $request): self
+    {
+        return new self($request->query->all());
+    }
+
     public function has(string $key): bool
     {
         return \array_key_exists($key, $this->values);
@@ -87,6 +93,14 @@ final readonly class LifecycleBody
         $value = $this->required($key);
 
         return $value instanceof \stdClass ? $value : throw HttpRefusal::invalid([$key => 'The value must be an object.']);
+    }
+
+    /** A string that is not empty: an empty token names no state, like a missing one. */
+    public function token(string $key): string
+    {
+        $value = $this->string($key);
+
+        return '' !== $value ? $value : throw HttpRefusal::invalid([$key => 'A value is required.']);
     }
 
     private function required(string $key): mixed

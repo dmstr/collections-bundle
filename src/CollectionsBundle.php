@@ -27,11 +27,14 @@ use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
 use Dmstr\Collections\State\ItemCreateProcessor;
 use Dmstr\Collections\State\ItemProvider;
 use Dmstr\Collections\State\PaginatedQuery;
+use Dmstr\Collections\State\SchemaVersionProcessor;
+use Dmstr\Collections\State\SchemaVersionProvider;
 use Dmstr\Collections\State\VisibleCollections;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -58,8 +61,11 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
  *  - the API resource `ContentCollection` below `/collections` with its
- *    provider and processor; what a caller sees of collections and items is
- *    decided by {@see VisibleCollections};
+ *    provider and processor; what a caller sees of collections, schema
+ *    versions and items is decided by {@see VisibleCollections};
+ *  - the API resource `SchemaVersion` below
+ *    `/collections/{slug}/schema-versions` with its provider, processor and
+ *    normalizer;
  *  - the {@see SchemaChecker}, the complete check of a schema;
  *  - the {@see CollectionLifecycle}, the one way to create, change and
  *    delete collections and to take their schemas from draft to published
@@ -159,6 +165,17 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ContentCollectionProcessor::class)
             ->args([service(CollectionLifecycle::class), service(PublishedSchemaVersions::class)])
             ->tag('api_platform.state_processor');
+
+        // API Platform state of the resource SchemaVersion, and its schema in the answers.
+        $services->set(SchemaVersionProvider::class)
+            ->args([service(VisibleCollections::class), service(CollectionLifecycle::class), service(PaginatedQuery::class)])
+            ->tag('api_platform.state_provider');
+        $services->set(SchemaVersionProcessor::class)
+            ->args([service(CollectionLifecycle::class), service(VisibleCollections::class)])
+            ->tag('api_platform.state_processor');
+        $services->set(SchemaVersionNormalizer::class)
+            // Before the item normalizers of every format, which it calls.
+            ->tag('serializer.normalizer', ['priority' => 0]);
 
         // Publishing, immutability of published versions and the API documentation per collection.
         $services->set(SchemaVersionPublisher::class)

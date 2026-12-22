@@ -50,7 +50,8 @@ trait ApiRequests
     }
 
     /**
-     * Everything a client can tell two answers apart by, with $slug masked.
+     * Everything a client can tell two answers apart by, with $slug masked
+     * and without the number a validation error gets from the PHP process.
      *
      * @return array{int, string, array<string, mixed>}
      */
@@ -59,7 +60,7 @@ trait ApiRequests
         $response = $this->client->getResponse();
         $headers = $response->headers->all();
         unset($headers['date']);
-        $mask = static fn (string $text): string => str_replace($slug, '<slug>', $text);
+        $mask = static fn (string $text): string => (string) preg_replace('#(validation_errors\\\\?/)[0-9a-f]{32}#', '$1<id>', str_replace($slug, '<slug>', $text));
 
         return [
             $response->getStatusCode(),

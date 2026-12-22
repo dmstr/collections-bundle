@@ -217,6 +217,11 @@ final class TestKernel extends Kernel implements CompilerPassInterface
 
         $container->extension('api_platform', [
             'title' => 'collections-bundle tests',
+            // JSON-LD is the default; hosts often offer plain JSON as well.
+            'formats' => [
+                'jsonld' => ['application/ld+json'],
+                'json' => ['application/json'],
+            ],
             'docs_formats' => [
                 'jsonld' => ['application/ld+json'],
                 'jsonopenapi' => ['application/vnd.openapi+json'],

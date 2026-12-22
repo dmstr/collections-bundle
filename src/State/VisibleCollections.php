@@ -88,6 +88,26 @@ final class VisibleCollections
         return $version instanceof SchemaVersion ? $version : null;
     }
 
+    /**
+     * The status the database holds of the version with this number, null
+     * when there is none. Past the entity manager and also for a hidden
+     * draft: it decides about changes and must not be told to the caller.
+     */
+    public function storedStatus(ContentCollection $collection, int $number): ?SchemaVersionStatus
+    {
+        $row = $this->entityManager()->createQueryBuilder()
+            ->select('v.status')
+            ->from(SchemaVersion::class, 'v')
+            ->where('v.collection = :collection')
+            ->andWhere('v.version = :number')
+            ->setParameter('collection', $collection)
+            ->setParameter('number', $number)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return \is_array($row) && $row['status'] instanceof SchemaVersionStatus ? $row['status'] : null;
+    }
+
     /** The visible versions (alias `v`) of a visible $collection, without an order. */
     public function versionsQuery(ContentCollection $collection): QueryBuilder
     {
