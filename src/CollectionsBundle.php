@@ -13,6 +13,9 @@ use Dmstr\Collections\Doctrine\SchemaJsonType;
 use Dmstr\Collections\Doctrine\SchemaVersionDeletionGuard;
 use Dmstr\Collections\Doctrine\SchemaVersionLogEntryListener;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Filter\CollectionFilterFields;
+use Dmstr\Collections\Filter\FilterFieldReader;
+use Dmstr\Collections\Filter\ReservedParameterNames;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Lifecycle\CollectionLifecycle;
 use Dmstr\Collections\Lifecycle\DraftPublication;
@@ -134,6 +137,14 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(SchemaChecker::class);
         $services->set(ItemDataValidator::class);
         $services->set(ReferenceSchemaWalker::class);
+
+        // The fields by which items can be filtered and sorted, derived from the schema.
+        $services->set(ReservedParameterNames::class)
+            ->args([service('api_platform.pagination')]);
+        $services->set(FilterFieldReader::class)
+            ->args([service(ReservedParameterNames::class)]);
+        $services->set(CollectionFilterFields::class)
+            ->args([service(PublishedSchemaVersions::class), service(FilterFieldReader::class)]);
 
         // References in item data: extraction, resolution, the checks at save time and the index.
         $services->set(ReferenceValueExtractor::class);
