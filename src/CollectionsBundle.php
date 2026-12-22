@@ -8,6 +8,7 @@ namespace Dmstr\Collections;
 
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
+use Dmstr\Collections\Doctrine\SchemaJsonType;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
@@ -35,6 +36,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *
  * The bundle provides
  *  - the Doctrine ORM mapping of its entities (attributes in `src/Entity`);
+ *  - the Doctrine type {@see SchemaJsonType} of the schema column;
  *  - the migrations of its tables (namespace `Dmstr\Collections\Migrations`);
  *  - the abstract permissions of {@see CollectionsPermissions}, announced at
  *    the container tag {@see self::PERMISSION_TAG}; the host application
@@ -123,6 +125,10 @@ final class CollectionsBundle extends AbstractBundle
     {
         if ($builder->hasExtension('doctrine')) {
             $builder->prependExtensionConfig('doctrine', [
+                'dbal' => [
+                    // Named by a released migration: never remove or rename it.
+                    'types' => [SchemaJsonType::NAME => SchemaJsonType::class],
+                ],
                 'orm' => [
                     'mappings' => [
                         'Collections' => [

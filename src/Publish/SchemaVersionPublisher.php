@@ -9,6 +9,7 @@ namespace Dmstr\Collections\Publish;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Dmstr\Collections\Schema\SchemaJson;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\SchemaNotApplicableException;
 use Doctrine\DBAL\LockMode;
@@ -82,7 +83,7 @@ final class SchemaVersionPublisher
 
         $original = $unitOfWork->getOriginalEntityData($version);
         if (self::isPublished($original['status'] ?? null)) {
-            if (!self::sameJson($original['schema'] ?? null, $version->getSchema())) {
+            if (!self::sameJson($original['schema'] ?? null, $version->getSchemaJson())) {
                 throw PublishRefusedException::publishedVersionModified($number);
             }
 
@@ -135,32 +136,10 @@ final class SchemaVersionPublisher
         return SchemaVersionStatus::Published === $status || SchemaVersionStatus::Published->value === $status;
     }
 
-    /**
-     * Equal as JSON: object keys in any order (PostgreSQL's JSONB reorders
-     * them), list order and value types significant.
-     */
+    /** Equal content of two stored schema texts, see {@see SchemaJson::equals()}. */
     private static function sameJson(mixed $a, mixed $b): bool
     {
-        if (\is_string($a)) {
-            $a = json_decode($a, true);
-        }
-        if (\is_string($b)) {
-            $b = json_decode($b, true);
-        }
-
-        return self::canonical($a) === self::canonical($b);
-    }
-
-    private static function canonical(mixed $value): mixed
-    {
-        if (!\is_array($value)) {
-            return $value;
-        }
-        if (!array_is_list($value)) {
-            ksort($value, \SORT_STRING);
-        }
-
-        return array_map(self::canonical(...), $value);
+        return \is_string($a) && \is_string($b) && SchemaJson::equals($a, $b);
     }
 
     private function entityManager(): EntityManagerInterface
