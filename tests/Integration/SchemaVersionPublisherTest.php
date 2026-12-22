@@ -14,8 +14,8 @@ use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
+use Dmstr\Collections\Tests\Kernel\LifecycleServices;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
-use Dmstr\Collections\Validation\ItemDataValidator;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
@@ -134,7 +134,8 @@ final class SchemaVersionPublisherTest extends KernelTestCase
         yield '$recursiveRef' => [['properties' => ['a' => ['$recursiveRef' => '#']]], '/properties/a/$recursiveRef', []];
         yield 'too large' => [['type' => 'object', 'description' => str_repeat('x', PublishableSchemaRules::MAX_BYTES)], null, ['xxxx']];
         yield 'too deep' => [self::nested(PublishableSchemaRules::MAX_DEPTH + 1), '/'.implode('/', array_fill(0, PublishableSchemaRules::MAX_DEPTH, 'not')), []];
-        yield 'not compilable' => [['type' => 'nonsense'], null, ['nonsense']];
+        yield 'unknown type' => [['type' => 'nonsense'], '/type', ['nonsense']];
+        yield 'unknown type in a subschema' => [['$defs' => ['a' => ['type' => 'nonsense']]], '/$defs/a/type', ['nonsense']];
     }
 
     /**
@@ -196,6 +197,21 @@ final class SchemaVersionPublisherTest extends KernelTestCase
         $this->assertRefused($version, 'meanwhile');
 
         self::assertSame(0, $this->counter->calls);
+    }
+
+    public function testSchemaOfTheCurrentVersionIsRefused(): void
+    {
+        $first = $this->draft(self::SCHEMA);
+        $this->publisher()->publish($first);
+        $second = new SchemaVersion($first->getCollection(), 2, self::SCHEMA);
+        $this->entityManager()->persist($second);
+        $this->entityManager()->flush();
+
+        $this->assertRefused($second, 'same as in the current version 1');
+
+        self::assertSame(1, $this->counter->calls);
+        self::assertSame(['draft', self::SCHEMA], $this->stored($second));
+        self::assertSame(SchemaVersionStatus::Draft, $second->getStatus());
     }
 
     public function testGuardRefusesToFlushAChangedSchemaOfAPublishedVersion(): void
@@ -300,7 +316,7 @@ final class SchemaVersionPublisherTest extends KernelTestCase
 
     private function publisher(): SchemaVersionPublisher
     {
-        return new SchemaVersionPublisher($this->registry(), new ItemDataValidator(), $this->invalidator);
+        return LifecycleServices::publisher($this->registry(), $this->invalidator);
     }
 
     private function registry(): ManagerRegistry

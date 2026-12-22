@@ -19,6 +19,7 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
+use Dmstr\Collections\Schema\SchemaKeywords;
 
 /**
  * Decorates `api_platform.openapi.factory`: for every collection with a
@@ -46,15 +47,13 @@ use Dmstr\Collections\Schema\PublishedSchemaVersions;
  *    position, `#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`,
  *    so each internal reference resolves inside the document, `$defs` and
  *    `definitions` included, without inlining anything;
- *  - empty PHP arrays (the stored JSONB is decoded into arrays, where `{}`
- *    and `[]` look alike) become `{}`, except below the keywords that hold
- *    arrays (`required`, `type`, `allOf`, `anyOf`, `oneOf`, `prefixItems`);
- *    values of `const`, `default`, `enum`, `examples` and `example` are data
- *    and are passed through as they are; the values of `properties`,
- *    `patternProperties`, `$defs`, `definitions`, `dependentSchemas` and
- *    `dependentRequired` are always objects.
+ *    Values of `const`, `default`, `enum`, `examples` and `example` are
+ *    data, a `$ref` in them is no reference and stays;
+ *  - an empty array where only an object or a schema can stand (the value
+ *    of `properties`, of `items`, of one property, …) becomes `{}`: version
+ *    0.2.0 stored `{}` that way. Every other empty array is one.
  * A published schema that breaks {@see PublishableSchemaRules} (published
- * past the publisher) and a slug that is not a plain path segment
+ * past the publisher) or cannot be read and a slug that is not a plain path segment
  * (`A-Z a-z 0-9 . _ ~ -`) are left out, as is a collection whose concrete
  * path already exists in the document.
  *
@@ -103,12 +102,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
 
     private const string SLUG_PATTERN = '/^[A-Za-z0-9._~-]+$/';
 
-    private const array ARRAY_KEYWORDS = ['required', 'type', 'allOf', 'anyOf', 'oneOf', 'prefixItems'];
-
     private const array DATA_KEYWORDS = ['const', 'default', 'enum', 'examples', 'example'];
-
-    /** Keywords whose value is always a JSON object, also with keys like `0`, `1`. */
-    private const array OBJECT_KEYWORDS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependentRequired'];
 
     public function __construct(
         private readonly OpenApiFactoryInterface $decorated,
@@ -154,8 +148,9 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
             return;
         }
         try {
-            PublishableSchemaRules::assertPublishable($version->getSchema());
-        } catch (PublishRefusedException) {
+            $schema = $version->getSchemaObject();
+            PublishableSchemaRules::assertPublishable($schema);
+        } catch (PublishRefusedException|\JsonException|\UnexpectedValueException) {
             return;
         }
 
@@ -167,11 +162,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
 
         $name = self::uniqueName($slug, $names);
         $dataName = self::DATA_SCHEMA_PREFIX.$name;
-        $dataSchema = self::toOpenApiSchema($version->getSchema(), null, self::SCHEMA_REF_PREFIX.$dataName);
-        if (!$dataSchema instanceof \ArrayObject) {
-            return;
-        }
-        $schemas[$dataName] = $dataSchema;
+        $schemas[$dataName] = self::toOpenApiSchema($schema, self::SCHEMA_REF_PREFIX.$dataName);
 
         // Envelope components of the generic operations => per-collection copies.
         $refs = [];
@@ -395,26 +386,74 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
     }
 
     /**
-     * The stored schema (PHP arrays) as OpenAPI schema: objects as
-     * ArrayObjects, internal references prefixed with $base (see class
-     * docblock).
+     * A schema of the stored form (objects as `\stdClass`) as OpenAPI
+     * schema: objects as ArrayObjects, internal references prefixed with
+     * $base, `[]` in place of an object as `{}` (see class docblock).
      */
-    private static function toOpenApiSchema(mixed $value, ?string $key, string $base): mixed
+    private static function toOpenApiSchema(mixed $schema, string $base): mixed
     {
-        if ('$ref' === $key && \is_string($value)) {
-            return $base.substr($value, 1);
+        if ([] === $schema) {
+            return new \ArrayObject();
         }
-        if (!\is_array($value) || \in_array($key, self::DATA_KEYWORDS, true)) {
-            return $value;
-        }
-
-        if (!\in_array($key, self::OBJECT_KEYWORDS, true) && array_is_list($value) && ([] !== $value || \in_array($key, self::ARRAY_KEYWORDS, true))) {
-            return array_map(static fn (mixed $item): mixed => self::toOpenApiSchema($item, null, $base), $value);
+        if (!$schema instanceof \stdClass) {
+            return $schema;
         }
 
         $object = new \ArrayObject();
-        foreach ($value as $name => $item) {
-            $object[(string) $name] = self::toOpenApiSchema($item, (string) $name, $base);
+        foreach ($schema as $keyword => $value) {
+            $keyword = (string) $keyword;
+            $isArray = \is_array($value);
+            $object[$keyword] = match (true) {
+                $isArray && ('items' === $keyword && [] !== $value || \in_array($keyword, SchemaKeywords::SCHEMA_LIST, true)) => array_map(static fn (mixed $entry): mixed => self::toOpenApiSchema($entry, $base), $value),
+                \in_array($keyword, SchemaKeywords::SCHEMA, true) => self::toOpenApiSchema($value, $base),
+                ($isArray || $value instanceof \stdClass) && \in_array($keyword, SchemaKeywords::SCHEMA_MAP, true) => self::toSchemaMap($keyword, $value, $base),
+                'dependentRequired' === $keyword && [] === $value => new \ArrayObject(),
+                default => self::toOpenApiValue($value, $keyword, $base),
+            };
+        }
+
+        return $object;
+    }
+
+    /**
+     * @param array<mixed>|\stdClass $map names => schemas; an array when version 0.2.0 stored the names 0, 1, … as a list
+     *
+     * @return \ArrayObject<string, mixed>
+     */
+    private static function toSchemaMap(string $keyword, array|\stdClass $map, string $base): \ArrayObject
+    {
+        $object = new \ArrayObject();
+        foreach ($map as $name => $entry) {
+            // `dependencies` may hold lists of names, also empty ones.
+            $object[(string) $name] = 'dependencies' === $keyword && \is_array($entry) ? $entry : self::toOpenApiSchema($entry, $base);
+        }
+
+        return $object;
+    }
+
+    /**
+     * The value of a keyword that holds no schemas. References inside
+     * unknown keywords are prefixed as well: version 0.2.0 let a `$ref`
+     * point there.
+     */
+    private static function toOpenApiValue(mixed $value, ?string $key, ?string $base): mixed
+    {
+        if ('$ref' === $key && null !== $base && \is_string($value)) {
+            return $base.substr($value, 1);
+        }
+        if (\in_array($key, self::DATA_KEYWORDS, true)) {
+            $base = null;
+        }
+        if (\is_array($value)) {
+            return array_map(static fn (mixed $entry): mixed => self::toOpenApiValue($entry, null, $base), $value);
+        }
+        if (!$value instanceof \stdClass) {
+            return $value;
+        }
+
+        $object = new \ArrayObject();
+        foreach ($value as $name => $entry) {
+            $object[(string) $name] = self::toOpenApiValue($entry, (string) $name, $base);
         }
 
         return $object;

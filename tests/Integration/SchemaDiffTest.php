@@ -39,7 +39,7 @@ final class SchemaDiffTest extends KernelTestCase
         self::assertSame([], $bundleStatements, 'The ORM mapping differs from the migrated schema.');
     }
 
-    public function testJsonColumnsAreJsonb(): void
+    public function testSchemaIsJsonAndItemDataIsJsonb(): void
     {
         $connection = TestDatabase::connection(self::$kernel ?? self::bootKernel());
 
@@ -55,8 +55,21 @@ final class SchemaDiffTest extends KernelTestCase
 
         self::assertSame([
             'collections_item.data' => 'jsonb',
-            'collections_schema_version.schema' => 'jsonb',
+            'collections_schema_version.schema' => 'json',
         ], $types);
+    }
+
+    public function testDraftIndexIsUniqueAndPartial(): void
+    {
+        $connection = TestDatabase::connection(self::$kernel ?? self::bootKernel());
+
+        $definition = $connection->fetchOne(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'uniq_collections_schema_version_draft'",
+        );
+
+        self::assertIsString($definition);
+        self::assertStringStartsWith('CREATE UNIQUE INDEX', $definition);
+        self::assertStringEndsWith("(collection_id) WHERE ((status)::text = 'draft'::text)", $definition);
     }
 
     public function testIdColumnsAreNativeUuids(): void

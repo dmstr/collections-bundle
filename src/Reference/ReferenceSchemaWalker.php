@@ -25,12 +25,20 @@ namespace Dmstr\Collections\Reference;
  * and a path longer than {@see self::MAX_PATH_LENGTH} bytes.
  *
  * Works on the schema as stored: decoded JSON as PHP arrays. Problems name
- * only the JSON pointer inside the schema, never a value.
+ * only the JSON pointer inside the schema, never a value; the first
+ * {@see self::MAX_PROBLEMS} are reported.
  */
 final class ReferenceSchemaWalker
 {
     /** Longest {@see ReferenceField::path()}, in bytes: the length of the index column. */
     public const int MAX_PATH_LENGTH = 255;
+
+    /**
+     * Most problems reported by one scan. Each holds its JSON pointer twice,
+     * so with a long property name near the root thousands of them would
+     * need far more memory than the schema itself.
+     */
+    public const int MAX_PROBLEMS = 20;
 
     /** The item resource of this bundle; references to items go through `x-collection`. */
     public const string ITEM_RESOURCE = 'Item';
@@ -84,9 +92,9 @@ final class ReferenceSchemaWalker
     {
         if (!$nameMap && self::isReferenceNode($node)) {
             if (null === $segments) {
-                $problems[] = [$pointer, null === $keyword
+                self::addProblem($problems, $pointer, null === $keyword
                     ? \sprintf('The reference field at "%s" is not in a supported location; reference fields stand at the root or below "properties" and "items" only.', $pointer)
-                    : \sprintf('The reference field at "%s" is reachable only through the unsupported keyword "%s"; reference fields stand at the root or below "properties" and "items" only.', $pointer, $keyword)];
+                    : \sprintf('The reference field at "%s" is reachable only through the unsupported keyword "%s"; reference fields stand at the root or below "properties" and "items" only.', $pointer, $keyword));
             } else {
                 $this->checkField($node, $pointer, $segments, $fields, $problems);
             }
@@ -182,6 +190,14 @@ final class ReferenceSchemaWalker
             return;
         }
         foreach ($found as $message) {
+            self::addProblem($problems, $pointer, $message);
+        }
+    }
+
+    /** @param list<array{string,string}> $problems */
+    private static function addProblem(array &$problems, string $pointer, string $message): void
+    {
+        if (\count($problems) < self::MAX_PROBLEMS) {
             $problems[] = [$pointer, $message];
         }
     }

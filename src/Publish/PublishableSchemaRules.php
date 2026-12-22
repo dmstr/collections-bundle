@@ -7,14 +7,18 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Publish;
 
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
+use Dmstr\Collections\Schema\SchemaJson;
+use Dmstr\Collections\Schema\SchemaPointer;
 
 /**
  * The structural rules a JSON schema must meet to be published, checked
- * before anything is written. Shared by {@see SchemaVersionPublisher} and
+ * before anything is written. The cheap part of the complete check
+ * ({@see \Dmstr\Collections\Schema\SchemaChecker}), shared by {@see SchemaVersionPublisher} and
  * the API documentation, which leaves out a published schema that breaks
  * them (one published past the publisher).
  *
- * - At most {@see self::MAX_BYTES} bytes as JSON and at most
+ * - At most {@see self::MAX_BYTES} bytes as JSON, in the encoding it is
+ *   stored in ({@see SchemaJson::encode()}), and at most
  *   {@see self::MAX_DEPTH} nested objects and arrays (the root counts as
  *   one).
  * - Every `$ref` is a string of the form `#` or `#/<JSON pointer>` and the
@@ -59,34 +63,32 @@ final class PublishableSchemaRules
     ];
 
     /**
-     * @param array<mixed>               $schema the schema as stored (decoded JSON as PHP arrays)
+     * @param array<mixed>|\stdClass     $schema decoded JSON, with objects or as PHP arrays
      * @param ReferenceSchemaWalker|null $walker the walker of the container; a new one when null (it is stateless)
      *
      * @throws PublishRefusedException
      */
-    public static function assertPublishable(array $schema, ?ReferenceSchemaWalker $walker = null): void
+    public static function assertPublishable(array|\stdClass $schema, ?ReferenceSchemaWalker $walker = null): void
     {
-        /** @var array<string, string> $references pointer of the `$ref` key => its value */
-        $references = [];
-        self::walk($schema, '', 1, $references);
+        self::walk($schema, '', 1);
 
         try {
-            $bytes = \strlen(json_encode($schema, \JSON_THROW_ON_ERROR | \JSON_PRESERVE_ZERO_FRACTION));
+            $json = SchemaJson::encode($schema);
         } catch (\JsonException) {
             // Not encodable at all (e.g. invalid UTF-8); counts as too large.
             throw PublishRefusedException::tooLarge(self::MAX_BYTES);
         }
-        if ($bytes > self::MAX_BYTES) {
+        if (\strlen($json) > self::MAX_BYTES) {
             throw PublishRefusedException::tooLarge(self::MAX_BYTES);
         }
 
-        foreach ($references as $pointer => $reference) {
-            if (!self::resolves($schema, $reference)) {
-                throw PublishRefusedException::unresolvedReference($pointer);
-            }
-        }
+        self::assertReferencesResolve($schema, '', $schema);
 
-        $scan = ($walker ?? new ReferenceSchemaWalker())->scan($schema);
+        try {
+            $scan = ($walker ?? new ReferenceSchemaWalker())->scan(\is_array($schema) ? $schema : SchemaJson::decodeArray($json));
+        } catch (\JsonException) {
+            throw PublishRefusedException::tooLarge(self::MAX_BYTES);
+        }
         if ($scan->hasProblems()) {
             throw PublishRefusedException::invalidReferenceField($scan->problems[0], $scan->problemPointers[0]);
         }
@@ -95,35 +97,52 @@ final class PublishableSchemaRules
     /** Escapes one segment of a JSON pointer (RFC 6901). */
     public static function escape(int|string $segment): string
     {
-        return str_replace(['~', '/'], ['~0', '~1'], (string) $segment);
+        return SchemaPointer::escape($segment);
     }
 
     /**
-     * @param array<mixed>          $node
-     * @param array<string, string> $references
+     * Depth, refused keywords and the form of references.
+     *
+     * @param array<mixed>|\stdClass $node
      */
-    private static function walk(array $node, string $pointer, int $depth, array &$references): void
+    private static function walk(array|\stdClass $node, string $pointer, int $depth): void
     {
         if ($depth > self::MAX_DEPTH) {
             throw PublishRefusedException::tooDeep($pointer, self::MAX_DEPTH);
         }
 
         foreach ($node as $key => $value) {
-            $child = $pointer.'/'.self::escape($key);
-
             if (\is_string($key) && \in_array($key, self::REFUSED_KEYWORDS, true)) {
-                throw PublishRefusedException::refusedKeyword($key, $child);
+                throw PublishRefusedException::refusedKeyword($key, $pointer.'/'.self::escape($key));
             }
 
-            if ('$ref' === $key) {
-                if (!\is_string($value) || !self::isPointerReference($value)) {
-                    throw PublishRefusedException::externalReference($child);
-                }
-                $references[$child] = $value;
+            if ('$ref' === $key && (!\is_string($value) || !self::isPointerReference($value))) {
+                throw PublishRefusedException::externalReference($pointer.'/$ref');
             }
 
-            if (\is_array($value)) {
-                self::walk($value, $child, $depth + 1, $references);
+            if (\is_array($value) || $value instanceof \stdClass) {
+                self::walk($value, $pointer.'/'.self::escape($key), $depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Only for a schema that passed {@see self::walk()} and the size limit.
+     * A walk of its own, because remembering the place of every reference
+     * takes much more memory than the schema when a name near the root is
+     * long.
+     *
+     * @param array<mixed>|\stdClass $node
+     * @param array<mixed>|\stdClass $schema the whole schema
+     */
+    private static function assertReferencesResolve(array|\stdClass $node, string $pointer, array|\stdClass $schema): void
+    {
+        foreach ($node as $key => $value) {
+            if ('$ref' === $key && \is_string($value) && !self::resolves($schema, $value)) {
+                throw PublishRefusedException::unresolvedReference($pointer.'/$ref');
+            }
+            if (\is_array($value) || $value instanceof \stdClass) {
+                self::assertReferencesResolve($value, $pointer.'/'.self::escape($key), $schema);
             }
         }
     }
@@ -135,27 +154,15 @@ final class PublishableSchemaRules
     }
 
     /**
-     * Whether the URI fragment `$reference` (`#` or `#/…`, percent-encoded
-     * as in a URI) points to an object, array or boolean inside `$schema`.
+     * Whether $reference points to an object, array or boolean inside $schema.
      *
-     * @param array<mixed> $schema
+     * @param array<mixed>|\stdClass $schema
      */
-    private static function resolves(array $schema, string $reference): bool
+    private static function resolves(array|\stdClass $schema, string $reference): bool
     {
-        $pointer = rawurldecode(substr($reference, 1));
-        if ('' === $pointer) {
-            return true;
-        }
+        $segments = SchemaPointer::segments($reference);
+        $target = null === $segments ? null : SchemaPointer::find($schema, $segments);
 
-        $node = $schema;
-        foreach (\array_slice(explode('/', $pointer), 1) as $segment) {
-            $segment = str_replace(['~1', '~0'], ['/', '~'], $segment);
-            if (!\is_array($node) || !\array_key_exists($segment, $node)) {
-                return false;
-            }
-            $node = $node[$segment];
-        }
-
-        return \is_array($node) || \is_bool($node);
+        return \is_array($target) || $target instanceof \stdClass || \is_bool($target);
     }
 }

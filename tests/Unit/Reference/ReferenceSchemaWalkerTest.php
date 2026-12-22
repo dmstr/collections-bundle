@@ -216,6 +216,27 @@ final class ReferenceSchemaWalkerTest extends TestCase
         self::assertStringContainsString('longer than 255', $scan->problems[0]);
     }
 
+    /**
+     * Every problem names its full pointer, so without a limit a schema of
+     * 64 KiB with one long name needs more than 100 MB.
+     */
+    public function testProblemsOfAHostileSchemaAreLimited(): void
+    {
+        $broken = array_fill(0, 2000, ['x-resource' => 1]);
+        $schema = ['properties' => ['owner' => self::OWNER, str_repeat('x', 32000) => ['allOf' => $broken, 'properties' => $broken]]];
+
+        $before = memory_get_usage();
+        memory_reset_peak_usage();
+        $scan = (new ReferenceSchemaWalker())->scan($schema);
+        $peak = memory_get_peak_usage() - $before;
+
+        self::assertCount(ReferenceSchemaWalker::MAX_PROBLEMS, $scan->problems);
+        self::assertCount(ReferenceSchemaWalker::MAX_PROBLEMS, $scan->problemPointers);
+        self::assertStringEndsWith('/allOf/0', $scan->problemPointers[0]);
+        self::assertCount(1, $scan->fields);
+        self::assertLessThan(16 * 1024 * 1024, $peak);
+    }
+
     public function testFieldNeedsExactlyOneTarget(): void
     {
         $this->expectException(\InvalidArgumentException::class);

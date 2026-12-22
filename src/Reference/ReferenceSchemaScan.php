@@ -8,7 +8,8 @@ namespace Dmstr\Collections\Reference;
 
 /**
  * The result of {@see ReferenceSchemaWalker::scan()}: the valid reference
- * fields of a schema and the problems found. A schema with problems must
+ * fields of a schema and the first problems found (at most
+ * {@see ReferenceSchemaWalker::MAX_PROBLEMS}). A schema with problems must
  * not be published.
  */
 final readonly class ReferenceSchemaScan

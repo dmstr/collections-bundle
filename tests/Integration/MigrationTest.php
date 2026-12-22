@@ -8,18 +8,32 @@ namespace Dmstr\Collections\Tests\Integration;
 
 use Dmstr\Collections\Migrations\Version20261221120000;
 use Dmstr\Collections\Migrations\Version20261221130000;
+use Dmstr\Collections\Migrations\Version20261222120000;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\DBAL\Connection;
+use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\Group;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Uid\Uuid;
 
 /**
  * The bundle migrations run on an empty database, down to the first version
- * and up again.
+ * and up again, and the third one keeps the data of version 0.2.0.
  */
 #[Group('database')]
 final class MigrationTest extends KernelTestCase
 {
+    protected function tearDown(): void
+    {
+        // Leave nothing behind that a later run of the migrations could trip over.
+        self::ensureKernelShutdown();
+        TestDatabase::recreateSchema(TestDatabase::connection(self::bootKernel()));
+        parent::tearDown();
+    }
+
     public function testUpDownUp(): void
     {
         $kernel = self::bootKernel();
@@ -40,6 +54,158 @@ final class MigrationTest extends KernelTestCase
         self::assertTrue($this->isExecuted($connection));
     }
 
+    public function testSchemaLifecycleMigrationKeepsTheData(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+        TestDatabase::run($kernel, Version20261221130000::class);
+
+        $collection = $this->insertCollection($connection, 'products');
+        $published = $this->insertVersion($connection, $collection, 1, 'published', '{"type": "object", "properties": {"title": {"type": "string"}, "any": []}, "minimum": 1.0}');
+        $this->insertVersion($connection, $collection, 2, 'draft', '[]');
+        $connection->insert('collections_item', [
+            'id' => Uuid::v7()->toRfc4122(),
+            'collection_id' => $collection,
+            'schema_version_id' => $published,
+            'data' => '{"title": "Ä chair", "price": 12.50}',
+            'created_at' => '2026-12-21 12:00:00+00',
+            'updated_at' => '2026-12-21 12:00:00+00',
+        ]);
+        $before = $this->data($connection);
+        self::assertSame('jsonb', $this->schemaColumn($connection)['data_type']);
+
+        TestDatabase::run($kernel, 'latest');
+        self::assertSame($before, $this->data($connection));
+        self::assertSame(['data_type' => 'json', 'comment' => '(DC2Type:collections_schema_json)'], $this->schemaColumn($connection));
+        self::assertSame([1, 1], $connection->fetchFirstColumn('SELECT revision FROM collections_schema_version'));
+        self::assertSame(['group_name' => null, 'priority' => 0], $connection->fetchAssociative('SELECT group_name, priority FROM collections_collection'));
+
+        TestDatabase::run($kernel, Version20261221130000::class);
+        self::assertSame($before, $this->data($connection));
+        self::assertSame('jsonb', $this->schemaColumn($connection)['data_type']);
+        self::assertStringNotContainsString('DC2Type', (string) $this->schemaColumn($connection)['comment']);
+
+        TestDatabase::run($kernel, 'latest');
+        self::assertSame($before, $this->data($connection));
+        self::assertSame('json', $this->schemaColumn($connection)['data_type']);
+
+        $entityManager = TestDatabase::entityManager($kernel);
+        $diff = (new SchemaTool($entityManager))->getUpdateSchemaSql($entityManager->getMetadataFactory()->getAllMetadata());
+        self::assertSame([], array_values(array_filter($diff, static fn (string $sql): bool => str_contains($sql, 'collections_'))));
+    }
+
+    public function testSchemaLifecycleMigrationAbortsOnSeveralDrafts(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+        TestDatabase::run($kernel, Version20261221130000::class);
+
+        foreach (['pages' => 2, 'articles' => 3, 'products' => 1] as $slug => $drafts) {
+            $collection = $this->insertCollection($connection, $slug);
+            for ($number = 1; $number <= $drafts; ++$number) {
+                $this->insertVersion($connection, $collection, $number, 'draft', '{"type": "object"}');
+            }
+        }
+        $before = $this->data($connection);
+
+        try {
+            TestDatabase::run($kernel, 'latest');
+            self::fail('The migration ran in spite of several drafts.');
+        } catch (\RuntimeException $e) {
+            // The console wraps the message, also inside words.
+            $message = (string) preg_replace('/\s+/', '', $e->getMessage());
+            self::assertStringContainsString('onlyonedraft', $message);
+            self::assertStringContainsString('havemore:articles,pages.', $message);
+            self::assertStringNotContainsString('products', $message);
+        }
+
+        self::assertSame($before, $this->data($connection));
+        self::assertSame('jsonb', $this->schemaColumn($connection)['data_type']);
+        self::assertFalse($this->isExecuted($connection));
+    }
+
+    public function testDryRunOnAnEmptyDatabase(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+
+        $application = new Application($kernel);
+        $application->setAutoExit(false);
+        $output = new BufferedOutput();
+        $exitCode = $application->run(new ArrayInput([
+            'command' => 'doctrine:migrations:migrate',
+            '--no-interaction' => true,
+            '--dry-run' => true,
+        ]), $output);
+
+        self::assertSame(0, $exitCode, $output->fetch());
+        self::assertSame([], $this->bundleTables($connection));
+    }
+
+    private function insertCollection(Connection $connection, string $slug): string
+    {
+        $id = Uuid::v7()->toRfc4122();
+        $connection->insert('collections_collection', [
+            'id' => $id,
+            'slug' => $slug,
+            'name' => ucfirst($slug),
+            'created_at' => '2026-12-21 12:00:00+00',
+            'updated_at' => '2026-12-21 12:00:00+00',
+        ]);
+
+        return $id;
+    }
+
+    private function insertVersion(Connection $connection, string $collection, int $number, string $status, string $schema): string
+    {
+        $id = Uuid::v7()->toRfc4122();
+        $connection->insert('collections_schema_version', [
+            'id' => $id,
+            'collection_id' => $collection,
+            'version' => $number,
+            'status' => $status,
+            'schema' => $schema,
+            'created_at' => '2026-12-21 12:00:00+00',
+            'updated_at' => '2026-12-21 12:00:00+00',
+        ]);
+
+        return $id;
+    }
+
+    /**
+     * Every row in the columns version 0.2.0 knows, JSON as text.
+     *
+     * @return list<list<array<string, mixed>>>
+     */
+    private function data(Connection $connection): array
+    {
+        return [
+            $connection->fetchAllAssociative('SELECT id, slug, name, created_at, updated_at FROM collections_collection ORDER BY id'),
+            $connection->fetchAllAssociative('SELECT id, collection_id, version, status, schema::text AS schema, created_at, updated_at FROM collections_schema_version ORDER BY id'),
+            $connection->fetchAllAssociative('SELECT id, collection_id, schema_version_id, data::text AS data, created_at, updated_at FROM collections_item ORDER BY id'),
+        ];
+    }
+
+    /** @return array<string, mixed> type and comment of the column `schema` */
+    private function schemaColumn(Connection $connection): array
+    {
+        $column = $connection->fetchAssociative(
+            <<<'SQL'
+                SELECT data_type, col_description('collections_schema_version'::regclass, ordinal_position::int) AS comment
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'collections_schema_version'
+                  AND column_name = 'schema'
+                SQL,
+        );
+        self::assertIsArray($column);
+
+        return $column;
+    }
+
     /** @return list<string> the bundle's tables that exist, in the order of {@see TestDatabase::TABLES} */
     private function bundleTables(Connection $connection): array
     {
@@ -51,9 +217,9 @@ final class MigrationTest extends KernelTestCase
     /** Every migration of the bundle is executed. */
     private function isExecuted(Connection $connection): bool
     {
-        return 2 === (int) $connection->fetchOne(
-            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?)',
-            [Version20261221120000::class, Version20261221130000::class],
+        return 3 === (int) $connection->fetchOne(
+            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?)',
+            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class],
         );
     }
 }

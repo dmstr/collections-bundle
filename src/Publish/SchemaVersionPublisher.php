@@ -6,46 +6,46 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Publish;
 
-use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
-use Dmstr\Collections\Validation\ItemDataValidator;
-use Dmstr\Collections\Validation\SchemaNotApplicableException;
+use Dmstr\Collections\Lifecycle\DraftPublication;
+use Dmstr\Collections\Lifecycle\LifecycleRefusedException;
+use Dmstr\Collections\Lifecycle\LifecycleTransaction;
+use Dmstr\Collections\Schema\SchemaJson;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\UnitOfWork;
-use Doctrine\Persistence\ManagerRegistry;
 
 /**
- * Publishes a draft {@see SchemaVersion}: from then on new items of its
- * collection are stored on it (when it is the newest published one), and
- * the API documentation shows its schema.
+ * Publishes a draft {@see SchemaVersion} the caller holds as object: from
+ * then on new items of its collection are stored on it (when it is the
+ * newest published one), and the API documentation shows its schema. The
+ * logic is that of {@see \Dmstr\Collections\Lifecycle\CollectionLifecycle::publishDraft()},
+ * which takes slug and token instead; prefer it in new code.
  *
  * A published version is immutable, so publishing refuses
  * ({@see PublishRefusedException}), before anything is written:
  *  - a version that is not stored yet (new, not flushed);
  *  - a version that is published already, also when only its schema was
  *    changed in memory (compared with the data the entity manager loaded);
- *  - a schema that breaks {@see PublishableSchemaRules} (size, depth,
- *    references leaving the schema, keywords that redirect resolution);
- *  - a schema whose root opis/json-schema cannot compile
- *    ({@see ItemDataValidator}). opis compiles subschemas lazily, when
- *    validation first reaches them, so a malformed subschema deeper down is
- *    found only by the item validation that reaches it (422 there).
+ *  - a version that another process changed, published or discarded
+ *    meanwhile;
+ *  - a schema that does not pass the complete check
+ *    ({@see \Dmstr\Collections\Schema\SchemaChecker});
+ *  - a schema equal to that of the current version, key order included.
  *
- * The status is written inside a transaction that first locks the row
- * (`SELECT … FOR UPDATE`) and rereads it: when another process published
- * the version or changed its stored schema meanwhile, the publish is
- * refused as well. On success the entity manager is flushed (with every
- * other pending change it holds) and the transaction committed; only then
- * {@see OpenApiDocumentInvalidatorInterface::invalidate()} drops the cached
- * OpenAPI documents, so the next one is built with the new schema. On a
- * refusal nothing is flushed and nothing is invalidated. Call it outside an
- * open transaction of your own: inside one, the commit here is only a
+ * The status is written inside a transaction that first locks the rows of
+ * the collection and the version (`SELECT … FOR UPDATE`) and rereads the
+ * version. On success the entity manager is flushed (with every other
+ * pending change it holds) and the transaction committed; only then the
+ * cached OpenAPI documents are dropped, so the next one is built with the
+ * new schema. On a refusal nothing is flushed and nothing is invalidated;
+ * any other exception closes the entity manager. Call it outside an open
+ * transaction of your own: inside one, the commit here is only a
  * savepoint, and the invalidation would come before the data is visible to
  * other processes.
  *
- * What `invalidate()` does depends on the configuration of
+ * What the invalidation does depends on the configuration of
  * dmstr/api-platform-utils-bundle in the host:
  *  - with `openapi.cache_lifetime: 0` or with
  *    `discovery.filter_operations_by_security: false` the invalidator gets
@@ -61,9 +61,8 @@ use Doctrine\Persistence\ManagerRegistry;
 final class SchemaVersionPublisher
 {
     public function __construct(
-        private readonly ManagerRegistry $registry,
-        private readonly ItemDataValidator $validator,
-        private readonly OpenApiDocumentInvalidatorInterface $invalidator,
+        private readonly LifecycleTransaction $transaction,
+        private readonly DraftPublication $publication,
     ) {
     }
 
@@ -72,8 +71,7 @@ final class SchemaVersionPublisher
      */
     public function publish(SchemaVersion $version): void
     {
-        $entityManager = $this->entityManager();
-        $unitOfWork = $entityManager->getUnitOfWork();
+        $unitOfWork = $this->transaction->entityManager()->getUnitOfWork();
         $number = $version->getVersion();
 
         if (UnitOfWork::STATE_MANAGED !== $unitOfWork->getEntityState($version) || $unitOfWork->isScheduledForInsert($version)) {
@@ -82,52 +80,47 @@ final class SchemaVersionPublisher
 
         $original = $unitOfWork->getOriginalEntityData($version);
         if (self::isPublished($original['status'] ?? null)) {
-            if (!self::sameJson($original['schema'] ?? null, $version->getSchema())) {
+            if (!self::sameJson($original['schema'] ?? null, $version->getSchemaJson())) {
                 throw PublishRefusedException::publishedVersionModified($number);
             }
 
             throw PublishRefusedException::alreadyPublished($number);
         }
 
-        PublishableSchemaRules::assertPublishable($version->getSchema());
         try {
-            $this->validator->validate(null, $version);
-        } catch (SchemaNotApplicableException $e) {
-            throw PublishRefusedException::notCompilable($number, $e);
+            $this->publication->publish(
+                $version->getSchemaJson(),
+                static function (EntityManagerInterface $entityManager) use ($version, $original, $number): SchemaVersion {
+                    self::lockUnchanged($entityManager, $version, $original, $number);
+
+                    return $version;
+                },
+            );
+        } catch (LifecycleRefusedException $e) {
+            throw PublishRefusedException::fromLifecycle($e);
         }
+    }
 
-        $connection = $entityManager->getConnection();
-        $connection->beginTransaction();
-        try {
-            $entityManager->lock($version, LockMode::PESSIMISTIC_WRITE);
-            $stored = $entityManager->createQuery(
-                'SELECT v.status, v.schema FROM '.SchemaVersion::class.' v WHERE v = :version',
-            )
-                ->setParameter('version', $version)
-                ->getSingleResult();
-            if (!\is_array($stored) || self::isPublished($stored['status'] ?? null)
-                || !self::sameJson($stored['schema'] ?? null, $original['schema'] ?? null)) {
-                throw PublishRefusedException::changedMeanwhile($number);
-            }
-
-            $version->setStatus(SchemaVersionStatus::Published);
-            $entityManager->flush();
-            $connection->commit();
-        } catch (\Throwable $e) {
-            if ($connection->isTransactionActive()) {
-                $connection->rollBack();
-            }
-            if (!$entityManager->isOpen() || $e instanceof PublishRefusedException) {
-                throw $e;
-            }
-            // The flush failed on an open entity manager: keep the version
-            // as stored instead of a published status that never was.
-            $version->setStatus(SchemaVersionStatus::Draft);
-
-            throw $e;
+    /**
+     * Rereads the stored values next to the object, which keeps the schema
+     * the caller may have changed in memory.
+     *
+     * @param array<string, mixed> $original the values the entity manager loaded
+     */
+    private static function lockUnchanged(EntityManagerInterface $entityManager, SchemaVersion $version, array $original, int $number): void
+    {
+        $entityManager->lock($version->getCollection(), LockMode::PESSIMISTIC_WRITE);
+        $entityManager->lock($version, LockMode::PESSIMISTIC_WRITE);
+        $stored = $entityManager->createQuery(
+            'SELECT v.status, v.schema, v.revision FROM '.SchemaVersion::class.' v WHERE v = :version',
+        )
+            ->setParameter('version', $version)
+            ->getOneOrNullResult();
+        if (!\is_array($stored) || self::isPublished($stored['status'] ?? null)
+            || $version->getRevision() !== ($stored['revision'] ?? null)
+            || !self::sameJson($stored['schema'] ?? null, $original['schema'] ?? null)) {
+            throw PublishRefusedException::changedMeanwhile($number);
         }
-
-        $this->invalidator->invalidate();
     }
 
     private static function isPublished(mixed $status): bool
@@ -135,41 +128,9 @@ final class SchemaVersionPublisher
         return SchemaVersionStatus::Published === $status || SchemaVersionStatus::Published->value === $status;
     }
 
-    /**
-     * Equal as JSON: object keys in any order (PostgreSQL's JSONB reorders
-     * them), list order and value types significant.
-     */
+    /** Equal content of two stored schema texts, see {@see SchemaJson::equals()}. */
     private static function sameJson(mixed $a, mixed $b): bool
     {
-        if (\is_string($a)) {
-            $a = json_decode($a, true);
-        }
-        if (\is_string($b)) {
-            $b = json_decode($b, true);
-        }
-
-        return self::canonical($a) === self::canonical($b);
-    }
-
-    private static function canonical(mixed $value): mixed
-    {
-        if (!\is_array($value)) {
-            return $value;
-        }
-        if (!array_is_list($value)) {
-            ksort($value, \SORT_STRING);
-        }
-
-        return array_map(self::canonical(...), $value);
-    }
-
-    private function entityManager(): EntityManagerInterface
-    {
-        $entityManager = $this->registry->getManagerForClass(SchemaVersion::class);
-        if (!$entityManager instanceof EntityManagerInterface) {
-            throw new \LogicException('No Doctrine ORM entity manager manages '.SchemaVersion::class.'.');
-        }
-
-        return $entityManager;
+        return \is_string($a) && \is_string($b) && SchemaJson::equals($a, $b);
     }
 }
