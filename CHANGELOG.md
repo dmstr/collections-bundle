@@ -6,9 +6,21 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+Permissions per collection. Run the migrations before the new code serves requests. Collections that name no permission stay as accessible as before; only the OpenAPI document changes for them.
+
+### Added
+
+- A collection can name one permission of the host application for reading and one for writing its items, needed in addition to `collections:item_read` and `collections:item_write`. Writing needs the read permission of the collection as well. A collection the caller may not read is hidden like an unknown slug, in lists, totals and on every path (404); a caller who may read but not write it gets 403 when creating an item. `collections:schema_write` still shows and changes the collection, its schema versions and its permissions, but not its items.
+- The fields `readPermission` and `writePermission` of the resource `ContentCollection`, set, changed and removed (`null`) by `PATCH /collections/{slug}` and shown only to callers with `collections:schema_write`. Only permissions announced at the container tag `za7_core.permission` are accepted, roles and authentication states never; anything else is 422 with the field as `propertyPath`. A stored permission that is no longer registered grants nothing.
+- `CollectionLifecycle::updateCollection()` takes `$readPermission` and `$writePermission`, with `false` for "leave as it is".
+- `CollectionVoter` with the attributes `COLLECTION_READ` and `COLLECTION_WRITE`, for code of the host that has to know whether the caller may read or write the items of a `ContentCollection`.
+- The migration `Version20261222130000`: `collections_collection` gets the nullable columns `read_permission` and `write_permission`. Migrating down drops them with their values, so afterwards only the permissions of the bundle guard the items.
+
 ### Changed
 
 - **BREAKING** The OpenAPI document shows the concrete paths and schemas of a collection only to callers who may use them: `GET` to those who may read the items of the collection, `POST` to those who may write them. Until now every caller of the documentation saw them, anonymous ones included. A client that generates code from the document has to fetch it with a login that holds `collections:item_read` and `collections:item_write`, and the permissions the collection names. A document exported on the command line (`api:openapi:export`) still contains everything. Every request of the document now reads the database, also when the document is cached, so the migrations must have run before.
+- **BREAKING** The constructor of `CollectionLifecycle` has changed. Get the service from the container instead of creating it.
+- A reference to an item of a collection whose read permission the caller lacks is refused like one to a missing item. `ItemWriter` checks all references at every save, so `update()` also refuses an unchanged reference once the caller can no longer read its target. `ItemWriter` does not check whether the caller may write the collection; ask the `CollectionVoter` before calling it.
 
 ## [0.3.0] - 2026-12-22
 

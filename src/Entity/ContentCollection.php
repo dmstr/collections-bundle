@@ -34,11 +34,11 @@ use Symfony\Component\Uid\Uuid;
  *
  * As API resource a collection is addressed by its slug and shown without
  * its UUID. {@see ContentCollectionProvider} hides collections without a
- * published version from callers who may not change them;
- * {@see ContentCollectionProcessor} reads the request bodies itself, so
- * they are described here. Every field but the slug needs the permission to
- * read, otherwise the answer to a change would show it to a caller who may
- * only write.
+ * published version, and those whose read permission the caller lacks, from
+ * callers who may not change them; {@see ContentCollectionProcessor} reads
+ * the request bodies itself, so they are described here. Every field but the
+ * slug and the two permissions needs the permission to read, otherwise the
+ * answer to a change would show it to a caller who may only write.
  *
  * A collection may name one permission of the host application for reading
  * and one for writing its items, needed in addition to those of the bundle
@@ -55,7 +55,7 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: ['slug' => new Link(fromClass: self::class, identifiers: ['slug'])],
             openapi: new OpenApiOperation(
                 summary: 'Retrieves a collection of structured content.',
-                description: 'A collection without a published schema version is found only with the permission to change collections.',
+                description: 'A collection without a published schema version, or one that needs a further permission the caller does not hold, is found only with the permission to change collections.',
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_GET,
@@ -64,7 +64,7 @@ use Symfony\Component\Uid\Uuid;
             uriTemplate: '/collections',
             openapi: new OpenApiOperation(
                 summary: 'Lists the collections of structured content.',
-                description: 'Ordered by priority, name and slug. Collections without a published schema version are listed only with the permission to change collections.',
+                description: 'Ordered by priority, name and slug. Collections without a published schema version, and those that need a further permission the caller does not hold, are listed only with the permission to change collections.',
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_LIST,

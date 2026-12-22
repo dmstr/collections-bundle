@@ -24,7 +24,9 @@ use Symfony\Component\Uid\Uuid;
  * null, so a caller cannot tell a missing target from a wrong one:
  *  1. API Platform's IRI converter resolves it to an object (any exception
  *     counts as unresolvable). Items are loaded through the bundle's
- *     provider, by slug and id together.
+ *     provider ({@see \Dmstr\Collections\State\ItemProvider}), by slug and
+ *     id together, which finds none the caller may not see: one of a
+ *     collection whose read permission is missing is like a missing one.
  *  2. The IRI rebuilt from that object is exactly the value (canonical: no
  *     scheme or host, no query or fragment, no format suffix, no trailing
  *     slash, no other case or leading zeros). The converter itself accepts
@@ -38,7 +40,8 @@ use Symfony\Component\Uid\Uuid;
  *  4. The target class has exactly one Doctrine identifier, an integer, a
  *     string or a UID; composite keys are refused.
  *
- * No permission is checked here; see {@see ReferenceChecker}.
+ * Nothing else is checked for the caller here: `collections:item_read` is up
+ * to {@see ReferenceChecker}, and entities are found whoever asks.
  */
 final class ReferenceResolver
 {

@@ -22,9 +22,9 @@ use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
  * Decorates `api_platform.openapi.factory`: of the concrete operations that
- * {@see CollectionItemsOpenApiFactory} adds per collection, the caller sees
- * those he may use, `GET` when he may read the items of the collection and
- * every other method when he may write them ({@see CollectionAccess}).
+ * {@see CollectionItemsOpenApiFactory} adds per collection, callers see
+ * those they may use, `GET` when they may read the items of the collection
+ * and every other method when they may write them ({@see CollectionAccess}).
  * Schemas only hidden operations lead to are removed with them. Everything
  * else in the document stays as it is.
  *
