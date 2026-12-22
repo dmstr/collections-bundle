@@ -9,6 +9,7 @@ namespace Dmstr\Collections\Publish;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Dmstr\Collections\Lifecycle\LifecycleTransaction;
 use Dmstr\Collections\Schema\SchemaJson;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\SchemaNotApplicableException;
@@ -61,11 +62,14 @@ use Doctrine\Persistence\ManagerRegistry;
  */
 final class SchemaVersionPublisher
 {
+    private readonly LifecycleTransaction $transaction;
+
     public function __construct(
-        private readonly ManagerRegistry $registry,
+        ManagerRegistry $registry,
         private readonly ItemDataValidator $validator,
-        private readonly OpenApiDocumentInvalidatorInterface $invalidator,
+        OpenApiDocumentInvalidatorInterface $invalidator,
     ) {
+        $this->transaction = new LifecycleTransaction($registry, $invalidator);
     }
 
     /**
@@ -73,7 +77,7 @@ final class SchemaVersionPublisher
      */
     public function publish(SchemaVersion $version): void
     {
-        $entityManager = $this->entityManager();
+        $entityManager = $this->transaction->entityManager();
         $unitOfWork = $entityManager->getUnitOfWork();
         $number = $version->getVersion();
 
@@ -97,38 +101,31 @@ final class SchemaVersionPublisher
             throw PublishRefusedException::notCompilable($number, $e);
         }
 
-        $connection = $entityManager->getConnection();
-        $connection->beginTransaction();
-        try {
-            $entityManager->lock($version, LockMode::PESSIMISTIC_WRITE);
-            $stored = $entityManager->createQuery(
-                'SELECT v.status, v.schema FROM '.SchemaVersion::class.' v WHERE v = :version',
-            )
-                ->setParameter('version', $version)
-                ->getSingleResult();
-            if (!\is_array($stored) || self::isPublished($stored['status'] ?? null)
-                || !self::sameJson($stored['schema'] ?? null, $original['schema'] ?? null)) {
-                throw PublishRefusedException::changedMeanwhile($number);
-            }
+        $this->transaction->run(
+            static function (EntityManagerInterface $entityManager, \Closure $invalidateAfterCommit) use ($version, $original, $number): void {
+                $entityManager->lock($version, LockMode::PESSIMISTIC_WRITE);
+                $stored = $entityManager->createQuery(
+                    'SELECT v.status, v.schema FROM '.SchemaVersion::class.' v WHERE v = :version',
+                )
+                    ->setParameter('version', $version)
+                    ->getSingleResult();
+                if (!\is_array($stored) || self::isPublished($stored['status'] ?? null)
+                    || !self::sameJson($stored['schema'] ?? null, $original['schema'] ?? null)) {
+                    throw PublishRefusedException::changedMeanwhile($number);
+                }
 
-            $version->setStatus(SchemaVersionStatus::Published);
-            $entityManager->flush();
-            $connection->commit();
-        } catch (\Throwable $e) {
-            if ($connection->isTransactionActive()) {
-                $connection->rollBack();
-            }
-            if (!$entityManager->isOpen() || $e instanceof PublishRefusedException) {
-                throw $e;
-            }
-            // The flush failed on an open entity manager: keep the version
-            // as stored instead of a published status that never was.
-            $version->setStatus(SchemaVersionStatus::Draft);
-
-            throw $e;
-        }
-
-        $this->invalidator->invalidate();
+                $version->setStatus(SchemaVersionStatus::Published);
+                $entityManager->flush();
+                $invalidateAfterCommit();
+            },
+            static function (\Throwable $e) use ($version): void {
+                // The flush failed on an open entity manager: keep the version
+                // as stored instead of a published status that never was.
+                if (!$e instanceof PublishRefusedException) {
+                    $version->setStatus(SchemaVersionStatus::Draft);
+                }
+            },
+        );
     }
 
     private static function isPublished(mixed $status): bool
@@ -140,15 +137,5 @@ final class SchemaVersionPublisher
     private static function sameJson(mixed $a, mixed $b): bool
     {
         return \is_string($a) && \is_string($b) && SchemaJson::equals($a, $b);
-    }
-
-    private function entityManager(): EntityManagerInterface
-    {
-        $entityManager = $this->registry->getManagerForClass(SchemaVersion::class);
-        if (!$entityManager instanceof EntityManagerInterface) {
-            throw new \LogicException('No Doctrine ORM entity manager manages '.SchemaVersion::class.'.');
-        }
-
-        return $entityManager;
     }
 }
