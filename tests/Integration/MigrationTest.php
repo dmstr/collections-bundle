@@ -9,6 +9,7 @@ namespace Dmstr\Collections\Tests\Integration;
 use Dmstr\Collections\Migrations\Version20261221120000;
 use Dmstr\Collections\Migrations\Version20261221130000;
 use Dmstr\Collections\Migrations\Version20261222120000;
+use Dmstr\Collections\Migrations\Version20261222130000;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -21,7 +22,8 @@ use Symfony\Component\Uid\Uuid;
 
 /**
  * The bundle migrations run on an empty database, down to the first version
- * and up again, and the third one keeps the data of version 0.2.0.
+ * and up again, the third one keeps the data of version 0.2.0, and the fourth
+ * one the collections stored before it.
  */
 #[Group('database')]
 final class MigrationTest extends KernelTestCase
@@ -126,6 +128,48 @@ final class MigrationTest extends KernelTestCase
         self::assertFalse($this->isExecuted($connection));
     }
 
+    public function testPermissionMigrationKeepsTheCollections(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+        TestDatabase::run($kernel, Version20261222120000::class);
+
+        $this->insertVersion($connection, $this->insertCollection($connection, 'products'), 1, 'published', '{"type": "object"}');
+        $this->insertCollection($connection, 'pages');
+        $collections = static fn (): array => $connection->fetchAllAssociative('SELECT * FROM collections_collection ORDER BY id');
+        $before = [$collections(), $this->data($connection)];
+        self::assertArrayNotHasKey('read_permission', $before[0][0]);
+
+        $none = ['read_permission' => null, 'write_permission' => null];
+        $after = [array_map(static fn (array $row): array => $row + $none, $before[0]), $before[1]];
+        TestDatabase::run($kernel, 'latest');
+        self::assertSame($after, [$collections(), $this->data($connection)]);
+        $columns = $connection->fetchAllAssociative(
+            <<<'SQL'
+                SELECT column_name, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'collections_collection' AND column_name LIKE '%\_permission'
+                ORDER BY column_name
+                SQL,
+        );
+        self::assertSame([
+            ['column_name' => 'read_permission', 'is_nullable' => 'YES'],
+            ['column_name' => 'write_permission', 'is_nullable' => 'YES'],
+        ], $columns);
+
+        $connection->update('collections_collection', ['read_permission' => 'host:recipes:read'], ['slug' => 'products']);
+        TestDatabase::run($kernel, Version20261222120000::class);
+        self::assertSame($before, [$collections(), $this->data($connection)]);
+
+        TestDatabase::run($kernel, 'latest');
+        self::assertSame($after, [$collections(), $this->data($connection)]);
+
+        $entityManager = TestDatabase::entityManager($kernel);
+        $diff = (new SchemaTool($entityManager))->getUpdateSchemaSql($entityManager->getMetadataFactory()->getAllMetadata());
+        self::assertSame([], array_values(array_filter($diff, static fn (string $sql): bool => str_contains($sql, 'collections_'))));
+    }
+
     public function testDryRunOnAnEmptyDatabase(): void
     {
         $kernel = self::bootKernel();
@@ -217,9 +261,9 @@ final class MigrationTest extends KernelTestCase
     /** Every migration of the bundle is executed. */
     private function isExecuted(Connection $connection): bool
     {
-        return 3 === (int) $connection->fetchOne(
-            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?)',
-            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class],
+        return 4 === (int) $connection->fetchOne(
+            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?, ?)',
+            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class, Version20261222130000::class],
         );
     }
 }

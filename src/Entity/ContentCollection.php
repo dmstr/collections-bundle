@@ -34,11 +34,17 @@ use Symfony\Component\Uid\Uuid;
  *
  * As API resource a collection is addressed by its slug and shown without
  * its UUID. {@see ContentCollectionProvider} hides collections without a
- * published version from callers who may not change them;
- * {@see ContentCollectionProcessor} reads the request bodies itself, so
- * they are described here. Every field but the slug needs the permission to
- * read, otherwise the answer to a change would show it to a caller who may
- * only write.
+ * published version, and those whose read permission the caller lacks, from
+ * callers who may not change them; {@see ContentCollectionProcessor} reads
+ * the request bodies itself, so they are described here. Every field but the
+ * slug and the two permissions needs the permission to read, otherwise the
+ * answer to a change would show it to a caller who may only write.
+ *
+ * A collection may name one permission of the host application for reading
+ * and one for writing its items, needed in addition to those of the bundle
+ * ({@see \Dmstr\Collections\Security\CollectionAccess}). Only who may change
+ * these two fields sees them, also without the permission to read: a reader
+ * must not learn the names, and who maintains them must see what is stored.
  */
 #[ApiResource(
     shortName: self::SHORT_NAME,
@@ -49,7 +55,7 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: ['slug' => new Link(fromClass: self::class, identifiers: ['slug'])],
             openapi: new OpenApiOperation(
                 summary: 'Retrieves a collection of structured content.',
-                description: 'A collection without a published schema version is found only with the permission to change collections.',
+                description: 'A collection without a published schema version, or one that needs a further permission the caller does not hold, is found only with the permission to change collections.',
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_GET,
@@ -58,7 +64,7 @@ use Symfony\Component\Uid\Uuid;
             uriTemplate: '/collections',
             openapi: new OpenApiOperation(
                 summary: 'Lists the collections of structured content.',
-                description: 'Ordered by priority, name and slug. Collections without a published schema version are listed only with the permission to change collections.',
+                description: 'Ordered by priority, name and slug. Collections without a published schema version, and those that need a further permission the caller does not hold, are listed only with the permission to change collections.',
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_LIST,
@@ -93,10 +99,10 @@ use Symfony\Component\Uid\Uuid;
             inputFormats: ['json' => ['application/merge-patch+json']],
             openapi: new OpenApiOperation(
                 responses: [
-                    422 => new Response('A value is not valid, or a key is unknown. The slug cannot be changed.'),
+                    422 => new Response('A value is not valid, a permission is not registered, or a key is unknown. The slug cannot be changed.'),
                 ],
-                summary: 'Changes name, group or priority of a collection of structured content.',
-                description: 'Keys that are not sent keep their value. The slug is fixed.',
+                summary: 'Changes name, group, priority or permissions of a collection of structured content.',
+                description: 'Keys that are not sent keep their value. The slug is fixed. A permission named here is needed in addition to the general one to read or write the items; it takes effect with the next request.',
                 requestBody: new RequestBody(
                     description: 'The values to change.',
                     content: new \ArrayObject([
@@ -151,12 +157,19 @@ class ContentCollection
     public const string GROUP_READ = 'collections:collection:read';
 
     private const string MAY_READ = "is_granted('".CollectionsPermissions::ITEM_READ."')";
+    private const string MAY_CHANGE = "is_granted('".CollectionsPermissions::SCHEMA_WRITE."')";
 
     /** The changeable values in the API documentation; {@see \Dmstr\Collections\Lifecycle\CollectionInput} checks them. */
     private const array VALUE_SCHEMAS = [
         'name' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
         'group' => ['type' => ['string', 'null'], 'minLength' => 1, 'maxLength' => 190, 'description' => 'Groups collections in lists; null for none.'],
         'priority' => ['type' => 'integer', 'minimum' => -2147483648, 'maximum' => 2147483647, 'description' => 'Position in lists, ascending.'],
+    ];
+
+    /** Only for existing collections; {@see \Dmstr\Collections\Lifecycle\CollectionLifecycle} checks them. */
+    private const array PERMISSION_SCHEMAS = [
+        'readPermission' => ['type' => ['string', 'null'], 'description' => 'Registered permission needed to read the items, and to write them; null for none.'],
+        'writePermission' => ['type' => ['string', 'null'], 'description' => 'Registered permission needed to write the items; null for none.'],
     ];
 
     private const array CREATE_SCHEMA = [
@@ -168,7 +181,7 @@ class ContentCollection
 
     private const array UPDATE_SCHEMA = [
         'type' => 'object',
-        'properties' => self::VALUE_SCHEMAS,
+        'properties' => self::VALUE_SCHEMAS + self::PERMISSION_SCHEMAS,
         'additionalProperties' => false,
     ];
 
@@ -196,6 +209,18 @@ class ContentCollection
     #[ApiProperty(security: self::MAY_READ)]
     #[Groups([self::GROUP_READ])]
     private int $priority = 0;
+
+    /** Permission of the host needed to read the items, null for none. It may be one the host no longer registers. */
+    #[ORM\Column(length: 255, nullable: true)]
+    #[ApiProperty(description: 'Permission needed to read the items in addition to the general one, null for none.', security: self::MAY_CHANGE)]
+    #[Groups([self::GROUP_READ])]
+    private ?string $readPermission = null;
+
+    /** Permission of the host needed to write the items, null for none; see {@see self::$readPermission}. */
+    #[ORM\Column(length: 255, nullable: true)]
+    #[ApiProperty(description: 'Permission needed to write the items in addition to the general one, null for none.', security: self::MAY_CHANGE)]
+    #[Groups([self::GROUP_READ])]
+    private ?string $writePermission = null;
 
     /** Not stored, see {@see self::getCurrentVersion()}. */
     private ?int $currentVersion = null;
@@ -248,6 +273,26 @@ class ContentCollection
     public function setPriority(int $priority): void
     {
         $this->priority = $priority;
+    }
+
+    public function getReadPermission(): ?string
+    {
+        return $this->readPermission;
+    }
+
+    public function setReadPermission(?string $readPermission): void
+    {
+        $this->readPermission = $readPermission;
+    }
+
+    public function getWritePermission(): ?string
+    {
+        return $this->writePermission;
+    }
+
+    public function setWritePermission(?string $writePermission): void
+    {
+        $this->writePermission = $writePermission;
     }
 
     /**

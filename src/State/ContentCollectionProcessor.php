@@ -31,6 +31,8 @@ final class ContentCollectionProcessor implements ProcessorInterface
     private const string NAME = InvalidLifecycleInputException::FIELD_NAME;
     private const string GROUP = InvalidLifecycleInputException::FIELD_GROUP;
     private const string PRIORITY = InvalidLifecycleInputException::FIELD_PRIORITY;
+    private const string READ_PERMISSION = InvalidLifecycleInputException::FIELD_READ_PERMISSION;
+    private const string WRITE_PERMISSION = InvalidLifecycleInputException::FIELD_WRITE_PERMISSION;
 
     public function __construct(
         private readonly CollectionLifecycle $lifecycle,
@@ -62,7 +64,7 @@ final class ContentCollectionProcessor implements ProcessorInterface
         }
 
         // The slug is fixed, so it is no accepted key.
-        return $this->update($slug, LifecycleBody::read($request, $operation, [self::NAME, self::GROUP, self::PRIORITY]));
+        return $this->update($slug, LifecycleBody::read($request, $operation, [self::NAME, self::GROUP, self::PRIORITY, self::READ_PERMISSION, self::WRITE_PERMISSION]));
     }
 
     private function create(LifecycleBody $body): ContentCollection
@@ -78,12 +80,14 @@ final class ContentCollectionProcessor implements ProcessorInterface
 
     private function update(string $slug, LifecycleBody $body): ContentCollection
     {
-        // To the service, null (or false for the group) means: leave it as it is.
+        // To the service, null (or false where null removes the value) means: leave it as it is.
         $name = $body->has(self::NAME) ? $body->string(self::NAME) : null;
         $group = $body->has(self::GROUP) ? $body->stringOrNull(self::GROUP) : false;
         $priority = $body->has(self::PRIORITY) ? $body->integer(self::PRIORITY) : null;
+        $readPermission = $body->has(self::READ_PERMISSION) ? $body->stringOrNull(self::READ_PERMISSION) : false;
+        $writePermission = $body->has(self::WRITE_PERMISSION) ? $body->stringOrNull(self::WRITE_PERMISSION) : false;
 
-        $collection = HttpRefusal::translate(fn () => $this->lifecycle->updateCollection($slug, $name, $group, $priority));
+        $collection = HttpRefusal::translate(fn () => $this->lifecycle->updateCollection($slug, $name, $group, $priority, $readPermission, $writePermission));
         $this->publishedSchemaVersions->loadCurrentNumbers([$collection]);
 
         return $collection;

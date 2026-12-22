@@ -19,7 +19,8 @@ use Dmstr\Collections\Lifecycle\CollectionLifecycle;
  * Reads the schema versions the caller may see ({@see VisibleCollections})
  * below the slug of their collection: one by its number, or the list by
  * number. A draft gets its token. An unknown or hidden collection is 404 on
- * every path.
+ * every path, also for a caller who may publish but lacks the read permission
+ * of the collection.
  *
  * For the operations that change something it returns the collection;
  * {@see SchemaVersionProcessor} looks at the version itself.

@@ -14,6 +14,7 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Lifecycle\CollectionLifecycle;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Schema\SchemaChecker;
+use Dmstr\Collections\Security\CollectionVoter;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\Migrations\DependencyFactory;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
@@ -73,6 +74,11 @@ final class KernelBootTest extends KernelTestCase
         $removed = self::bootKernel()->getContainer()->getRemovedIds();
         self::assertArrayHasKey(CollectionLifecycle::class, $removed);
         self::assertArrayHasKey(SchemaVersionPublisher::class, $removed);
+    }
+
+    public function testRegistersTheCollectionVoter(): void
+    {
+        self::assertArrayHasKey(CollectionVoter::class, self::bootKernel()->getContainer()->getRemovedIds());
     }
 
     public function testPrependsTheOrmMapping(): void

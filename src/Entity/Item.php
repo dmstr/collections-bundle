@@ -28,8 +28,12 @@ use Symfony\Component\Uid\Uuid;
  *
  * As API resource (`@type` `Item`) an item lives below the slug of its
  * collection, `/collections/{slug}/items/{id}`; {@see ItemProvider} loads it
- * by slug and id together, so an id under a foreign slug is not found. The
- * output is an envelope of exactly three fields besides `@id` and `@type`:
+ * by slug and id together, so an id under a foreign slug is not found, and
+ * neither is an item of a collection whose read permission the caller lacks.
+ * The `security` of the operations checks only the permissions of the bundle;
+ * those a collection names are left to the provider.
+ *
+ * The output is an envelope of exactly three fields besides `@id` and `@type`:
  *  - `id`: the UUID of the item;
  *  - `schemaVersion`: the number of the schema version the data belongs to
  *    (an integer, the version within the collection, not the version's UUID);

@@ -50,14 +50,18 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  * - Security: one stateless firewall on {@see self::API_PREFIX} with
  *   {@see TestHeaderAuthenticator} (header `X-Test-User`; without it the
  *   request is anonymous) and {@see TestPermissionVoter}, which grants the
- *   bundle's permissions listed in the header `X-Test-Permissions`. No
+ *   permissions listed in the header `X-Test-Permissions`, those of the
+ *   bundle and {@see self::HOST_PERMISSIONS}. No
  *   roles, no `access_control`: the operations check their permissions
  *   themselves. The access decision manager is affirmative and denies when
  *   every voter abstains (fail-closed).
- * - Permissions: {@see self::process()} collects the `permission` attribute
- *   of every {@see CollectionsBundle::PERMISSION_TAG} tag into the sorted
- *   parameter {@see self::PERMISSIONS_REGISTERED_PARAMETER}, as a host's
- *   permission registry would. The tagged services are private and unused,
+ * - Permissions: the host announces {@see self::HOST_PERMISSIONS} at one
+ *   service of its own ({@see self::HOST_PERMISSIONS_SERVICE}).
+ *   {@see self::process()} collects the `permission` attribute of every
+ *   other {@see CollectionsBundle::PERMISSION_TAG} tag, i.e. what the bundle
+ *   announces, into the sorted parameter
+ *   {@see self::PERMISSIONS_REGISTERED_PARAMETER}, as a host's permission
+ *   registry would. The tagged services are private and unused,
  *   so the compiled container drops them and their tags; the parameter
  *   stays.
  * - Project, cache, log and config directories below the system's temp
@@ -68,6 +72,22 @@ final class TestKernel extends Kernel implements CompilerPassInterface
     use MicroKernelTrait;
 
     public const string PERMISSIONS_REGISTERED_PARAMETER = 'test.permissions.registered';
+
+    /** Id of the service that announces {@see self::HOST_PERMISSIONS}, one tag each. */
+    public const string HOST_PERMISSIONS_SERVICE = 'test.host_permissions';
+
+    public const string HOST_RECIPES_READ = 'host:recipes:read';
+    public const string HOST_RECIPES_WRITE = 'host:recipes:write';
+    public const string HOST_STAFF_READ = 'host:staff:read';
+    public const string HOST_STAFF_WRITE = 'host:staff:write';
+
+    /** @var list<string> permissions of the host, which a collection may name */
+    public const array HOST_PERMISSIONS = [
+        self::HOST_RECIPES_READ,
+        self::HOST_RECIPES_WRITE,
+        self::HOST_STAFF_READ,
+        self::HOST_STAFF_WRITE,
+    ];
 
     public const string API_PREFIX = '/api';
 
@@ -119,7 +139,10 @@ final class TestKernel extends Kernel implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $registered = [];
-        foreach ($container->findTaggedServiceIds(CollectionsBundle::PERMISSION_TAG) as $tags) {
+        foreach ($container->findTaggedServiceIds(CollectionsBundle::PERMISSION_TAG) as $id => $tags) {
+            if (self::HOST_PERMISSIONS_SERVICE === $id) {
+                continue;
+            }
             foreach ($tags as $attributes) {
                 if (\is_string($attributes['permission'] ?? null)) {
                     $registered[$attributes['permission']] = true;
@@ -250,6 +273,11 @@ final class TestKernel extends Kernel implements CompilerPassInterface
         $services->set(TestHeaderAuthenticator::class);
         // Autoconfiguration adds the `security.voter` tag.
         $services->set(TestPermissionVoter::class);
+
+        $hostPermissions = $services->set(self::HOST_PERMISSIONS_SERVICE, \stdClass::class);
+        foreach (self::HOST_PERMISSIONS as $permission) {
+            $hostPermissions->tag(CollectionsBundle::PERMISSION_TAG, ['permission' => $permission]);
+        }
     }
 
     private function configureRoutes(RoutingConfigurator $routes): void

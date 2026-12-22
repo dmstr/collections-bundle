@@ -25,7 +25,9 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  *  2. Per value: a non-empty string that starts with `/` but not `//`;
  *     for an `x-collection` field the caller must hold
  *     `collections:item_read` (checked before resolving, so the answer does
- *     not tell whether the target exists); then {@see ReferenceResolver}.
+ *     not tell whether the target exists); then {@see ReferenceResolver},
+ *     which does not find an item of a collection whose read permission the
+ *     caller lacks ({@see \Dmstr\Collections\State\ItemProvider}).
  *
  * Every value that fails step 2 gets the one message
  * {@see self::MESSAGE_INVALID}, whatever the reason, so the answer reveals

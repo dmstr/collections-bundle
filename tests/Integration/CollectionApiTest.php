@@ -16,6 +16,7 @@ use Dmstr\Collections\State\LifecycleBody;
 use Dmstr\Collections\Tests\Kernel\ApiRequests;
 use Dmstr\Collections\Tests\Kernel\StoredCollections;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
+use Dmstr\Collections\Tests\Kernel\TestKernel;
 use Dmstr\Collections\Tests\Kernel\TestSecurity;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -77,11 +78,14 @@ final class CollectionApiTest extends WebTestCase
             'group' => null,
             'name' => 'Pages',
             'priority' => 0,
+            'readPermission' => null,
             'slug' => 'pages',
+            'writePermission' => null,
         ], self::fields($pages));
 
         $list = $this->json('GET', '/api/collections', self::READ_WRITE);
         self::assertResponseStatusCodeSame(200);
+        $products = $this->json('GET', '/api/collections/products', self::READ_WRITE);
         self::assertSame([self::fields($products), self::fields($pages)], array_map(self::fields(...), $list['hydra:member']));
     }
 
@@ -210,11 +214,11 @@ final class CollectionApiTest extends WebTestCase
 
         $changed = $this->json('PATCH', '/api/collections/products', self::WRITE, '{}', self::PATCH_TYPE);
         self::assertResponseStatusCodeSame(200);
-        self::assertSame(['@id' => '/api/collections/products', '@type' => 'ContentCollection', 'slug' => 'products'], self::fields($changed));
+        self::assertSame(['@id' => '/api/collections/products', '@type' => 'ContentCollection', 'readPermission' => null, 'slug' => 'products', 'writePermission' => null], self::fields($changed));
 
         $created = $this->json('POST', '/api/collections', self::WRITE, '{"slug": "pages", "name": "Pages"}');
         self::assertResponseStatusCodeSame(201);
-        self::assertSame(['@id' => '/api/collections/pages', '@type' => 'ContentCollection', 'slug' => 'pages'], self::fields($created));
+        self::assertSame(['@id' => '/api/collections/pages', '@type' => 'ContentCollection', 'readPermission' => null, 'slug' => 'pages', 'writePermission' => null], self::fields($created));
     }
 
     public function testListIsOrderedByPriorityNameAndSlug(): void
@@ -284,6 +288,32 @@ final class CollectionApiTest extends WebTestCase
             yield $method.', number as key' => [$method, \sprintf($body, '"0": "x"'), '0'];
         }
 
+        foreach (['readPermission', 'writePermission'] as $field) {
+            foreach ([
+                'unknown' => '"nope:read"',
+                'a role' => '"ROLE_ADMIN"',
+                'an authentication state' => '"IS_AUTHENTICATED_FULLY"',
+                'empty' => '""',
+                'spaces' => '"  "',
+                'space after' => '"host:recipes:read "',
+                'other case' => '"HOST:RECIPES:READ"',
+                'very long' => '"'.str_repeat('x', 100_000).'"',
+                'null byte' => '"host:recipes:read\u0000"',
+                'a number' => '7',
+                'a list' => '["host:recipes:read"]',
+                'an object' => '{}',
+                'false' => 'false',
+                'true' => 'true',
+            ] as $case => $value) {
+                yield 'PATCH, '.$field.' '.$case => ['PATCH', \sprintf('{"%s": %s}', $field, $value), $field];
+            }
+            foreach (['registered' => '"host:recipes:read"', 'null' => 'null'] as $case => $value) {
+                yield 'POST, '.$field.' '.$case => ['POST', \sprintf('{"slug": "new", "name": "New", "%s": %s}', $field, $value), $field];
+            }
+        }
+        yield 'valid values beside an invalid read permission' => ['PATCH', '{"name": "New", "group": "New", "priority": 9, "readPermission": "nope:read", "writePermission": "host:recipes:write"}', 'readPermission'];
+        yield 'valid values beside an invalid write permission' => ['PATCH', '{"name": "New", "group": null, "priority": 9, "readPermission": "host:recipes:read", "writePermission": "nope:write"}', 'writePermission'];
+
         yield 'change of the slug' => ['PATCH', '{"slug": "other"}', 'slug'];
         yield 'same slug again' => ['PATCH', '{"slug": "products"}', 'slug'];
     }
@@ -292,6 +322,7 @@ final class CollectionApiTest extends WebTestCase
     public function testInvalidInputIsUnprocessable(string $method, string $content, string $path): void
     {
         $this->collection('products', published: 1);
+        $this->assign('products', TestKernel::HOST_STAFF_READ, TestKernel::HOST_STAFF_WRITE);
         $before = $this->rows();
 
         $body = $this->write($method, $content);
@@ -300,7 +331,71 @@ final class CollectionApiTest extends WebTestCase
         self::assertSame([$path], array_column($body['violations'], 'propertyPath'));
         self::assertNotSame('', $body['violations'][0]['message']);
         $this->assertNoInternalsInBody();
+        foreach (['nope:', 'ROLE_', 'IS_AUTHENTICATED', 'host:', 'HOST:', 'collections:item'] as $needle) {
+            self::assertStringNotContainsString($needle, $this->bodyWithoutTrace());
+        }
         self::assertSame($before, $this->rows());
+    }
+
+    public function testPermissionsAreSetChangedAndRemoved(): void
+    {
+        $this->collection('products', published: 1, group: 'Shop');
+        $permissions = fn (string $content): array => array_map(
+            fn (string $field): mixed => $this->patch('products', $content)[$field],
+            ['readPermission', 'writePermission'],
+        );
+
+        self::assertSame(['host:recipes:read', null], $permissions('{"readPermission": "host:recipes:read"}'));
+        self::assertSame(['host:recipes:read', 'host:recipes:write'], $permissions('{"writePermission": "host:recipes:write"}'));
+        self::assertSame(['host:staff:read', 'host:staff:write'], $permissions('{"readPermission": "host:staff:read", "writePermission": "host:staff:write"}'));
+        self::assertSame(['host:staff:read', 'host:staff:write'], $permissions('{"name": "Goods"}'));
+        self::assertSame(['host:staff:read', 'host:staff:write'], array_map(fn (string $column): mixed => $this->rows()['collections_collection'][0][$column], ['read_permission', 'write_permission']));
+        self::assertSame([null, 'host:staff:write'], $permissions('{"readPermission": null}'));
+        self::assertSame([null, null], $permissions('{"writePermission": null}'));
+        self::assertSame(['Goods', 'Shop', 0, 1], self::values($this->patch('products', '{}')));
+    }
+
+    public function testPermissionTheHostNoLongerRegistersCanBeSeenAndRemoved(): void
+    {
+        $this->collection('products', published: 1);
+        $this->assign('products', 'gone:read');
+
+        self::assertSame(['Goods', 'gone:read'], array_values(array_intersect_key($this->patch('products', '{"name": "Goods"}'), ['name' => 1, 'readPermission' => 1])));
+        $before = $this->rows();
+        $body = $this->write('PATCH', '{"readPermission": "gone:read"}');
+        self::assertResponseStatusCodeSame(422);
+        self::assertSame(['readPermission'], array_column($body['violations'], 'propertyPath'));
+        self::assertStringNotContainsString('gone', $this->bodyWithoutTrace());
+        self::assertSame($before, $this->rows());
+
+        self::assertNull($this->patch('products', '{"readPermission": null}')['readPermission']);
+    }
+
+    /** Who maintains the permissions sees them without the permission to read, a reader never does. */
+    public function testOnlySchemaWriteShowsThePermissions(): void
+    {
+        $this->collection('products', published: 1);
+        $this->assign('products', TestKernel::HOST_RECIPES_READ, TestKernel::HOST_RECIPES_WRITE);
+
+        $changed = $this->json('PATCH', '/api/collections/products', self::WRITE, '{}', self::PATCH_TYPE);
+        self::assertResponseStatusCodeSame(200);
+        self::assertSame([
+            '@id' => '/api/collections/products',
+            '@type' => 'ContentCollection',
+            'readPermission' => 'host:recipes:read',
+            'slug' => 'products',
+            'writePermission' => 'host:recipes:write',
+        ], self::fields($changed));
+
+        $reader = implode(',', [self::READ, CollectionsPermissions::ITEM_WRITE, CollectionsPermissions::SCHEMA_PUBLISH, ...TestKernel::HOST_PERMISSIONS]);
+        $collection = $this->json('GET', '/api/collections/products', $reader);
+        self::assertResponseStatusCodeSame(200);
+        $member = $this->json('GET', '/api/collections', $reader)['hydra:member'][0];
+        foreach ([$collection, $member] as $shown) {
+            self::assertSame('products', $shown['slug']);
+            self::assertArrayNotHasKey('readPermission', $shown);
+            self::assertArrayNotHasKey('writePermission', $shown);
+        }
     }
 
     public function testPriorityTakesTheWholeRangeOfTheColumn(): void
@@ -443,7 +538,8 @@ final class CollectionApiTest extends WebTestCase
         self::assertSame(['application/ld+json', 'application/json'], array_keys($create['requestBody']['content']));
         self::assertSame(['slug', 'name'], $create['requestBody']['content']['application/json']['schema']['required']);
         self::assertSame([self::PATCH_TYPE], array_keys($update['requestBody']['content']));
-        self::assertSame(['name', 'group', 'priority'], array_keys($update['requestBody']['content'][self::PATCH_TYPE]['schema']['properties']));
+        self::assertSame(['slug', 'name', 'group', 'priority'], array_keys($create['requestBody']['content']['application/json']['schema']['properties']));
+        self::assertSame(['name', 'group', 'priority', 'readPermission', 'writePermission'], array_keys($update['requestBody']['content'][self::PATCH_TYPE]['schema']['properties']));
         foreach ([[$create, [201, 400, 403, 409, 422]], [$update, [200, 400, 403, 404, 422]], [$paths['/api/collections/{slug}']['delete'], [204, 403, 404, 409]]] as [$operation, $statuses]) {
             self::assertEqualsCanonicalizing($statuses, array_keys($operation['responses']));
         }

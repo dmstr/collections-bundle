@@ -50,7 +50,8 @@ use Symfony\Component\Uid\Uuid;
  *
  * As API resource a version is addressed by the slug of its collection and
  * its number and shown without its UUID. {@see SchemaVersionProvider} hides
- * drafts from callers who may not change schemas;
+ * drafts, and every version of a collection whose read permission the caller
+ * lacks, from callers who may not change schemas;
  * {@see SchemaVersionProcessor} reads the request bodies itself, so they are
  * described here. The list leaves out the schemas, which may be large; they
  * are part of every other answer ({@see SchemaVersionNormalizer}). Every
@@ -69,7 +70,7 @@ use Symfony\Component\Uid\Uuid;
             ],
             openapi: new OpenApiOperation(
                 summary: 'Retrieves a schema version of a collection of structured content.',
-                description: 'The answer contains the schema. A draft is found only with the permission to change collections; its `draftToken` names the state read and is sent back with the next change.',
+                description: 'The answer contains the schema. A draft, or a version of a collection that needs a further permission the caller does not hold, is found only with the permission to change collections. The `draftToken` of a draft names the state read and is sent back with the next change.',
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_GET,
@@ -81,7 +82,7 @@ use Symfony\Component\Uid\Uuid;
             ],
             openapi: new OpenApiOperation(
                 summary: 'Lists the schema versions of a collection of structured content.',
-                description: 'Ordered by number, without the field `schema`: retrieve a single version for its schema. The draft is listed only with the permission to change collections.',
+                description: 'Ordered by number, without the field `schema`: retrieve a single version for its schema. The draft is listed only with the permission to change collections. A collection that needs a further permission the caller does not hold is not found without it either.',
             ),
             normalizationContext: ['groups' => [self::GROUP_READ]] + self::NORMALIZATION_CONTEXT,
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",

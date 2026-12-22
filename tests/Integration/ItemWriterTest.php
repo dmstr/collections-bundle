@@ -12,7 +12,11 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
+use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Tests\Kernel\ReferenceFixtures;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
+use Dmstr\Collections\Tests\Kernel\TestKernel;
+use Dmstr\Collections\Tests\Kernel\TestSecurity;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
@@ -73,6 +77,31 @@ final class ItemWriterTest extends KernelTestCase
         }
 
         self::assertCount(0, TestDatabase::entityManager(self::$kernel)->getRepository(Item::class)->findAll());
+    }
+
+    /** Every save checks all references, so an unchanged one is refused once its target is no longer readable. */
+    public function testUpdateRefusesAReferenceTheCallerMayNoLongerRead(): void
+    {
+        $entityManager = TestDatabase::entityManager(self::$kernel);
+        [$people, $peopleVersion] = ReferenceFixtures::collection($entityManager, 'people');
+        $iri = ReferenceFixtures::iri(ReferenceFixtures::item($entityManager, $people, $peopleVersion));
+        [$products] = ReferenceFixtures::collection($entityManager, 'products', ReferenceFixtures::productSchema());
+        $data = (object) ['title' => 'Chair', 'owner' => $iri];
+
+        TestSecurity::grant(self::$kernel, CollectionsPermissions::ITEM_READ);
+        $item = $this->writer()->create($products, $data);
+        TestDatabase::connection(self::$kernel)->update('collections_collection', ['read_permission' => TestKernel::HOST_STAFF_READ], ['slug' => 'people']);
+
+        try {
+            $this->writer()->update($item, (object) ['title' => 'Table', 'owner' => $iri]);
+            self::fail('The reference was accepted.');
+        } catch (ItemWriteRefusedException $e) {
+            self::assertSame(['data/owner'], array_map(static fn ($violation): string => $violation->path, $e->violations));
+        }
+        self::assertSame('Chair', $item->getData()['title']);
+
+        TestSecurity::grant(self::$kernel, CollectionsPermissions::ITEM_READ, TestKernel::HOST_STAFF_READ);
+        self::assertSame('Table', $this->writer()->update($item, (object) ['title' => 'Table', 'owner' => $iri])->getData()['title']);
     }
 
     /**

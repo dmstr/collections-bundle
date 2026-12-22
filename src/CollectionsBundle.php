@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections;
 
+use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
@@ -17,6 +18,7 @@ use Dmstr\Collections\Lifecycle\DraftPublication;
 use Dmstr\Collections\Lifecycle\LifecycleTransaction;
 use Dmstr\Collections\Lifecycle\StoredVersions;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
+use Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory;
 use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Reference\ReferenceChecker;
@@ -26,7 +28,11 @@ use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Schema\SchemaChecker;
+use Dmstr\Collections\Security\CollectionAccess;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Security\CollectionVoter;
+use Dmstr\Collections\Security\RegisteredPermissions;
+use Dmstr\Collections\Security\RegisteredPermissionsPass;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
@@ -41,6 +47,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 
+use function Symfony\Component\DependencyInjection\Loader\Configurator\inline_service;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
@@ -55,6 +62,10 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *  - the abstract permissions of {@see CollectionsPermissions}, announced at
  *    the container tag {@see self::PERMISSION_TAG}; the host application
  *    decides which roles hold them;
+ *  - the {@see CollectionVoter}, which decides whether the caller may read or
+ *    write the items of a collection that names permissions of the host; the
+ *    rule is in {@see CollectionAccess}, and {@see RegisteredPermissionsPass}
+ *    collects the permissions the host knows;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processor, the query {@see PublishedSchemaVersions}, the
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
@@ -74,12 +85,20 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    object, the guards that keep published versions immutable
  *    ({@see PublishedSchemaVersionGuard}, {@see SchemaVersionDeletionGuard})
  *    and the concrete item paths per published collection in the OpenAPI document
- *    ({@see CollectionItemsOpenApiFactory}).
+ *    ({@see CollectionItemsOpenApiFactory}), which only callers see who may
+ *    use them ({@see CollectionVisibilityOpenApiFactory}).
  */
 final class CollectionsBundle extends AbstractBundle
 {
     /** Container tag that announces a permission to the host's permission voter. */
     public const string PERMISSION_TAG = 'za7_core.permission';
+
+    public function build(ContainerBuilder $container): void
+    {
+        parent::build($container);
+
+        $container->addCompilerPass(new RegisteredPermissionsPass());
+    }
 
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
@@ -92,6 +111,16 @@ final class CollectionsBundle extends AbstractBundle
         }
 
         $services = $container->services();
+
+        // Who may read and write the items of a collection.
+        $services->set(RegisteredPermissions::class)
+            // The permissions, set by RegisteredPermissionsPass.
+            ->args([[]]);
+        $services->set(CollectionAccess::class)
+            ->args([service(RegisteredPermissions::class), service('security.authorization_checker')]);
+        $services->set(CollectionVoter::class)
+            ->args([service(CollectionAccess::class)])
+            ->tag('security.voter');
 
         // Schemas and validation.
         $services->set(PublishedSchemaVersions::class)
@@ -131,7 +160,7 @@ final class CollectionsBundle extends AbstractBundle
 
         // What the API shows of collections, the same for every resource.
         $services->set(VisibleCollections::class)
-            ->args([service('doctrine'), service('security.authorization_checker')]);
+            ->args([service('doctrine'), service(CollectionAccess::class)]);
         $services->set(PaginatedQuery::class)
             ->args([service('api_platform.pagination')]);
 
@@ -156,6 +185,7 @@ final class CollectionsBundle extends AbstractBundle
                 service(StoredVersions::class),
                 service(DraftPublication::class),
                 service(SchemaChecker::class),
+                service(RegisteredPermissions::class),
             ]);
 
         // API Platform state of the resource ContentCollection.
@@ -188,6 +218,16 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
             ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
+        $services->set(CollectionVisibilityOpenApiFactory::class)
+            ->decorate('api_platform.openapi.factory', null, CollectionVisibilityOpenApiFactory::DECORATION_PRIORITY)
+            ->args([
+                service('.inner'),
+                service('doctrine'),
+                service(CollectionAccess::class),
+                // Its own, because the utils-bundle registers the filter only while its discovery filter is on.
+                inline_service(OpenApiDocumentFilter::class),
+                service('request_stack'),
+            ]);
         $services->set(NumberedNamesOpenApiNormalizer::class)
             ->decorate('api_platform.openapi.normalizer')
             ->args([service('.inner')]);

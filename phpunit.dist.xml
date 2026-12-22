@@ -26,6 +26,10 @@
     <php>
         <ini name="error_reporting" value="-1"/>
         <ini name="date.timezone" value="UTC"/>
+        <!-- The document cache compiles every OpenAPI document into a class
+             that PHP keeps until the process ends; the suite comes close to
+             the default of 128 MB. -->
+        <ini name="memory_limit" value="256M"/>
         <server name="APP_ENV" value="test"/>
         <server name="KERNEL_CLASS" value="Dmstr\Collections\Tests\Kernel\TestKernel"/>
         <server name="SHELL_VERBOSITY" value="-1"/>

@@ -13,12 +13,13 @@ use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Tests\Fixtures\Entity\Gadget;
 use Dmstr\Collections\Tests\Fixtures\Entity\Pairing;
 use Dmstr\Collections\Tests\Fixtures\Entity\Widget;
+use Dmstr\Collections\Tests\Kernel\ApiRequests;
 use Dmstr\Collections\Tests\Kernel\ReferenceFixtures;
+use Dmstr\Collections\Tests\Kernel\StoredCollections;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
-use Doctrine\ORM\EntityManagerInterface;
+use Dmstr\Collections\Tests\Kernel\TestKernel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Uid\Uuid;
 
@@ -30,9 +31,10 @@ use Symfony\Component\Uid\Uuid;
 #[Group('database')]
 final class ReferenceValidationTest extends WebTestCase
 {
-    private const string READ_WRITE = CollectionsPermissions::ITEM_WRITE.','.CollectionsPermissions::ITEM_READ;
+    use ApiRequests;
+    use StoredCollections;
 
-    private KernelBrowser $client;
+    private const string READ_WRITE = CollectionsPermissions::ITEM_WRITE.','.CollectionsPermissions::ITEM_READ;
 
     private ContentCollection $people;
 
@@ -141,6 +143,43 @@ final class ReferenceValidationTest extends WebTestCase
         $this->assertNothingStored();
     }
 
+    /** The answer does not tell an item the caller may not read from one that does not exist. */
+    public function testTargetInAnUnreadableCollectionIsLikeAMissingOne(): void
+    {
+        $existing = $this->expand('/api/collections/people/items/{person}');
+        $missing = '/api/collections/people/items/'.Uuid::v7()->toRfc4122();
+        $contacts = static fn (string $iri): array => ['contacts' => [['person' => $iri], ['person' => $iri]]];
+
+        foreach ([
+            [TestKernel::HOST_RECIPES_READ, self::READ_WRITE],
+            [TestKernel::HOST_RECIPES_READ, self::READ_WRITE.','.TestKernel::HOST_RECIPES_WRITE.','.TestKernel::HOST_STAFF_READ],
+            [TestKernel::HOST_RECIPES_READ, self::READ_WRITE.','.CollectionsPermissions::SCHEMA_WRITE],
+            [TestKernel::HOST_RECIPES_READ, CollectionsPermissions::ITEM_WRITE.','.TestKernel::HOST_RECIPES_READ],
+            ['gone:read', self::READ_WRITE.',gone:read'],
+        ] as [$readPermission, $permissions]) {
+            $this->assign('people', $readPermission);
+            foreach ([['owner' => $existing], $contacts($existing)] as $index => $data) {
+                $body = $this->post($data, $permissions);
+                $answer = $this->fingerprint('people');
+                $this->post(0 === $index ? ['owner' => $missing] : $contacts($missing), $permissions);
+
+                self::assertSame($this->fingerprint('people'), $answer);
+                self::assertResponseStatusCodeSame(422);
+                self::assertSame([ReferenceChecker::MESSAGE_INVALID], array_values(array_unique(array_column($body['violations'], 'message'))));
+            }
+        }
+        $this->assertNothingStored();
+
+        $this->assign('people', TestKernel::HOST_RECIPES_READ, TestKernel::HOST_RECIPES_WRITE);
+        // Pointing at an item needs no permission to write it.
+        $this->post(['owner' => $existing], self::READ_WRITE.','.TestKernel::HOST_RECIPES_READ);
+        self::assertResponseStatusCodeSame(201);
+        $this->assertNothingStored(1, 1);
+        $this->post(['owner' => $missing], self::READ_WRITE.','.TestKernel::HOST_RECIPES_READ);
+        self::assertResponseStatusCodeSame(422);
+        $this->assertNothingStored(1, 1);
+    }
+
     public function testWithItemReadAnItemReferenceIsStored(): void
     {
         $this->post(['owner' => $this->expand('/api/collections/people/items/{person}')], self::READ_WRITE);
@@ -241,10 +280,5 @@ final class ReferenceValidationTest extends WebTestCase
         $decoded = json_decode((string) $this->client->getResponse()->getContent(), true);
 
         return \is_array($decoded) ? $decoded : [];
-    }
-
-    private function entityManager(): EntityManagerInterface
-    {
-        return TestDatabase::entityManager($this->client->getKernel());
     }
 }

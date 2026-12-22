@@ -33,6 +33,20 @@ trait StoredCollections
         return $collection;
     }
 
+    /** Stores the permissions of the collection $slug past every check, so also ones the host does not register. */
+    private function assign(string $slug, ?string $readPermission, ?string $writePermission = null): void
+    {
+        TestDatabase::connection($this->client->getKernel())->update(
+            'collections_collection',
+            ['read_permission' => $readPermission, 'write_permission' => $writePermission],
+            ['slug' => $slug],
+        );
+        $collection = $this->entityManager()->getRepository(ContentCollection::class)->findOneBy(['slug' => $slug]);
+        self::assertNotNull($collection);
+        // It may have been loaded before.
+        $this->entityManager()->refresh($collection);
+    }
+
     /** The token of the stored draft of $slug, as the API gives it to a caller who may read and write. */
     private function draftToken(string $slug): string
     {
