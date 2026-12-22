@@ -18,6 +18,7 @@ use Dmstr\Collections\Lifecycle\LifecycleRefusedException;
 use Dmstr\Collections\Tests\Kernel\CountingInvalidator;
 use Dmstr\Collections\Tests\Kernel\LifecycleServices;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
+use Dmstr\Collections\Tests\Kernel\TestKernel;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
@@ -102,6 +103,89 @@ final class CollectionLifecycleTest extends KernelTestCase
         $this->entityManager()->flush();
         self::assertSame($before, $this->rows('collections_collection'));
         self::assertSame(0, $this->invalidator->calls);
+    }
+
+    public function testPermissionsAreSetChangedAndRemoved(): void
+    {
+        $created = $this->lifecycle->createCollection('products', 'Products', 'Shop', 2);
+        self::assertSame([null, null], $this->storedPermissions());
+
+        self::assertSame($created, $this->lifecycle->updateCollection('products', readPermission: TestKernel::HOST_RECIPES_READ));
+        self::assertSame([TestKernel::HOST_RECIPES_READ, null], $this->storedPermissions());
+        $this->lifecycle->updateCollection('products', writePermission: TestKernel::HOST_RECIPES_WRITE);
+        self::assertSame([TestKernel::HOST_RECIPES_READ, TestKernel::HOST_RECIPES_WRITE], $this->storedPermissions());
+        $this->lifecycle->updateCollection('products', null, false, null, TestKernel::HOST_STAFF_READ, null);
+        self::assertSame([TestKernel::HOST_STAFF_READ, null], $this->storedPermissions());
+
+        // The same value again writes no row, and other changes leave it.
+        $before = $this->rows('collections_collection');
+        $this->lifecycle->updateCollection('products', readPermission: TestKernel::HOST_STAFF_READ);
+        self::assertSame($before, $this->rows('collections_collection'));
+        self::assertSame(0, $this->invalidator->calls);
+        $this->lifecycle->updateCollection('products', 'Goods');
+        self::assertSame([TestKernel::HOST_STAFF_READ, null], $this->storedPermissions());
+
+        $this->lifecycle->updateCollection('products', readPermission: null);
+        self::assertSame([null, null], $this->storedPermissions());
+        self::assertSame(['products', 'Goods', 'Shop', 2], $this->storedCollection());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function unregisteredPermissions(): iterable
+    {
+        yield 'unknown' => ['nope:read'];
+        yield 'role' => ['ROLE_ADMIN'];
+        yield 'authentication state' => ['IS_AUTHENTICATED_FULLY'];
+        yield 'attribute of the voter' => ['COLLECTION_READ'];
+        yield 'empty' => [''];
+        yield 'spaces' => ['  '];
+        yield 'space around' => [' '.TestKernel::HOST_RECIPES_READ];
+        yield 'line break after' => [TestKernel::HOST_RECIPES_READ."\n"];
+        yield 'other case' => ['Host:Recipes:Read'];
+        yield 'very long' => [str_repeat('x', 100_000)];
+        yield 'null byte' => [TestKernel::HOST_RECIPES_READ."\0"];
+        yield 'invalid UTF-8' => ["\xFF"];
+    }
+
+    #[DataProvider('unregisteredPermissions')]
+    public function testUnregisteredPermissionIsRefused(string $permission): void
+    {
+        $this->lifecycle->createCollection('products', 'Products');
+        $this->lifecycle->updateCollection('products', readPermission: TestKernel::HOST_STAFF_READ, writePermission: TestKernel::HOST_STAFF_WRITE);
+        $before = $this->rows('collections_collection');
+
+        foreach ([
+            'readPermission' => fn () => $this->lifecycle->updateCollection('products', 'Goods', 'Shop', 7, $permission, TestKernel::HOST_RECIPES_WRITE),
+            'writePermission' => fn () => $this->lifecycle->updateCollection('products', 'Goods', 'Shop', 7, TestKernel::HOST_RECIPES_READ, $permission),
+        ] as $field => $call) {
+            $refusal = $this->assertRefused(InvalidLifecycleInputException::class, $call);
+            self::assertInstanceOf(InvalidLifecycleInputException::class, $refusal);
+            self::assertSame([$field, null], [$refusal->getField(), $refusal->getPointer()]);
+            self::assertSame('The value must be null or a registered permission.', $refusal->getMessage());
+
+            // The valid values of the refused call must not follow with the next flush.
+            $this->entityManager()->flush();
+            self::assertSame($before, $this->rows('collections_collection'));
+        }
+        self::assertSame(0, $this->invalidator->calls);
+    }
+
+    public function testStoredPermissionThatIsNoLongerRegistered(): void
+    {
+        $this->lifecycle->createCollection('products', 'Products');
+        $this->connection()->update('collections_collection', ['read_permission' => 'gone:read', 'write_permission' => 'gone:write'], ['slug' => 'products']);
+
+        $this->lifecycle->updateCollection('products', 'Goods', 'Shop', 1);
+        self::assertSame(['products', 'Goods', 'Shop', 1], $this->storedCollection());
+        self::assertSame(['gone:read', 'gone:write'], $this->storedPermissions());
+
+        // Sent again it is refused, though nothing would change.
+        $refusal = $this->assertRefused(InvalidLifecycleInputException::class, fn () => $this->lifecycle->updateCollection('products', readPermission: 'gone:read'));
+        self::assertInstanceOf(InvalidLifecycleInputException::class, $refusal);
+        self::assertSame('readPermission', $refusal->getField());
+
+        $this->lifecycle->updateCollection('products', readPermission: null, writePermission: TestKernel::HOST_RECIPES_WRITE);
+        self::assertSame([null, TestKernel::HOST_RECIPES_WRITE], $this->storedPermissions());
     }
 
     public function testStoredSlugAgainstTheRulesStaysUsable(): void
@@ -476,6 +560,15 @@ final class CollectionLifecycleTest extends KernelTestCase
         self::assertCount(1, $rows);
 
         return [$rows[0]['slug'], $rows[0]['name'], $rows[0]['group_name'], $rows[0]['priority']];
+    }
+
+    /** @return list<mixed> permission to read and to write of the only collection */
+    private function storedPermissions(): array
+    {
+        $rows = $this->rows('collections_collection');
+        self::assertCount(1, $rows);
+
+        return [$rows[0]['read_permission'], $rows[0]['write_permission']];
     }
 
     /** @return array<string, mixed> */

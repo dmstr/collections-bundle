@@ -10,13 +10,12 @@ use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Lifecycle\CollectionInput;
+use Dmstr\Collections\Security\CollectionAccess;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
-use Symfony\Component\Security\Core\Exception\AuthenticationCredentialsNotFoundException;
 
 /**
  * Reads what the caller may see of collections and their schema versions,
@@ -36,7 +35,7 @@ final class VisibleCollections
 
     public function __construct(
         private readonly ManagerRegistry $registry,
-        private readonly AuthorizationCheckerInterface $authorizationChecker,
+        private readonly CollectionAccess $access,
     ) {
     }
 
@@ -153,12 +152,7 @@ final class VisibleCollections
 
     private function showsUnpublished(): bool
     {
-        try {
-            return $this->authorizationChecker->isGranted(CollectionsPermissions::SCHEMA_WRITE);
-        } catch (AuthenticationCredentialsNotFoundException) {
-            // No token, as on the command line or in a worker.
-            return false;
-        }
+        return $this->access->holds(CollectionsPermissions::SCHEMA_WRITE);
     }
 
     private function entityManager(): EntityManagerInterface

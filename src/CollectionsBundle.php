@@ -26,7 +26,11 @@ use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Reference\ReferenceValueExtractor;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Schema\SchemaChecker;
+use Dmstr\Collections\Security\CollectionAccess;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Security\CollectionVoter;
+use Dmstr\Collections\Security\RegisteredPermissions;
+use Dmstr\Collections\Security\RegisteredPermissionsPass;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
@@ -55,6 +59,10 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *  - the abstract permissions of {@see CollectionsPermissions}, announced at
  *    the container tag {@see self::PERMISSION_TAG}; the host application
  *    decides which roles hold them;
+ *  - the {@see CollectionVoter}, which decides whether the caller may read or
+ *    write the items of a collection that names permissions of the host; the
+ *    rule is in {@see CollectionAccess}, and {@see RegisteredPermissionsPass}
+ *    collects the permissions the host knows;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processor, the query {@see PublishedSchemaVersions}, the
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
@@ -81,6 +89,13 @@ final class CollectionsBundle extends AbstractBundle
     /** Container tag that announces a permission to the host's permission voter. */
     public const string PERMISSION_TAG = 'za7_core.permission';
 
+    public function build(ContainerBuilder $container): void
+    {
+        parent::build($container);
+
+        $container->addCompilerPass(new RegisteredPermissionsPass());
+    }
+
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         $permissions = $container->services()
@@ -92,6 +107,16 @@ final class CollectionsBundle extends AbstractBundle
         }
 
         $services = $container->services();
+
+        // Who may read and write the items of a collection.
+        $services->set(RegisteredPermissions::class)
+            // The permissions, set by RegisteredPermissionsPass.
+            ->args([[]]);
+        $services->set(CollectionAccess::class)
+            ->args([service(RegisteredPermissions::class), service('security.authorization_checker')]);
+        $services->set(CollectionVoter::class)
+            ->args([service(CollectionAccess::class)])
+            ->tag('security.voter');
 
         // Schemas and validation.
         $services->set(PublishedSchemaVersions::class)
@@ -131,7 +156,7 @@ final class CollectionsBundle extends AbstractBundle
 
         // What the API shows of collections, the same for every resource.
         $services->set(VisibleCollections::class)
-            ->args([service('doctrine'), service('security.authorization_checker')]);
+            ->args([service('doctrine'), service(CollectionAccess::class)]);
         $services->set(PaginatedQuery::class)
             ->args([service('api_platform.pagination')]);
 
@@ -156,6 +181,7 @@ final class CollectionsBundle extends AbstractBundle
                 service(StoredVersions::class),
                 service(DraftPublication::class),
                 service(SchemaChecker::class),
+                service(RegisteredPermissions::class),
             ]);
 
         // API Platform state of the resource ContentCollection.

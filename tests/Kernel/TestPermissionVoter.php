@@ -14,7 +14,8 @@ use Symfony\Component\Security\Core\Authorization\Voter\Voter;
 /**
  * Stand-in for the permission voter a host application provides.
  *
- * - Only the bundle's permissions ({@see CollectionsPermissions::ALL}) are
+ * - Only the permissions of the bundle ({@see CollectionsPermissions::ALL})
+ *   and of the test host ({@see TestKernel::HOST_PERMISSIONS}) are
  *   supported; every other attribute (roles, `IS_AUTHENTICATED_*`, unknown
  *   strings) abstains.
  * - The subject is ignored and every subject type is supported, null
@@ -30,7 +31,7 @@ final class TestPermissionVoter extends Voter
 {
     public function supportsAttribute(string $attribute): bool
     {
-        return \in_array($attribute, CollectionsPermissions::ALL, true);
+        return \in_array($attribute, [...CollectionsPermissions::ALL, ...TestKernel::HOST_PERMISSIONS], true);
     }
 
     public function supportsType(string $subjectType): bool

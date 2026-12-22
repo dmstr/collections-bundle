@@ -15,6 +15,8 @@ final class InvalidLifecycleInputException extends LifecycleRefusedException
     public const string FIELD_NAME = 'name';
     public const string FIELD_GROUP = 'group';
     public const string FIELD_PRIORITY = 'priority';
+    public const string FIELD_READ_PERMISSION = 'readPermission';
+    public const string FIELD_WRITE_PERMISSION = 'writePermission';
     public const string FIELD_SCHEMA = 'schema';
 
     public function __construct(string $message, private readonly string $field, private readonly ?string $pointer = null, ?\Throwable $previous = null)

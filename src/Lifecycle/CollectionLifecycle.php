@@ -11,6 +11,7 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Schema\SchemaJson;
+use Dmstr\Collections\Security\RegisteredPermissions;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
@@ -50,6 +51,7 @@ final class CollectionLifecycle
         private readonly StoredVersions $versions,
         private readonly DraftPublication $publication,
         private readonly SchemaChecker $checker,
+        private readonly RegisteredPermissions $registeredPermissions,
     ) {
     }
 
@@ -84,18 +86,30 @@ final class CollectionLifecycle
      * Changes the given values; the slug is fixed. A new name appears in the
      * API documentation at once.
      *
-     * @param string|null       $name     null leaves the name as it is
-     * @param string|false|null $group    false leaves the group as it is, null removes it
-     * @param int|null          $priority null leaves the priority as it is
+     * A given permission must be registered, also when it is the stored one.
+     * One stored earlier that is no longer registered does not stop the other
+     * values from being changed.
+     *
+     * @param string|null       $name            null leaves the name as it is
+     * @param string|false|null $group           false leaves the group as it is, null removes it
+     * @param int|null          $priority        null leaves the priority as it is
+     * @param string|false|null $readPermission  false leaves the permission as it is, null removes it
+     * @param string|false|null $writePermission false leaves the permission as it is, null removes it
      *
      * @throws CollectionNotFoundException
      * @throws InvalidLifecycleInputException
      */
-    public function updateCollection(string $slug, ?string $name = null, string|false|null $group = false, ?int $priority = null): ContentCollection
-    {
+    public function updateCollection(
+        string $slug,
+        ?string $name = null,
+        string|false|null $group = false,
+        ?int $priority = null,
+        string|false|null $readPermission = false,
+        string|false|null $writePermission = false,
+    ): ContentCollection {
         $this->assertCleanStart();
 
-        return $this->transaction->run(function (EntityManagerInterface $entityManager, \Closure $invalidateAfterCommit) use ($slug, $name, $group, $priority): ContentCollection {
+        return $this->transaction->run(function (EntityManagerInterface $entityManager, \Closure $invalidateAfterCommit) use ($slug, $name, $group, $priority, $readPermission, $writePermission): ContentCollection {
             $collection = $this->versions->lockCollection($entityManager, $slug);
             $name ??= $collection->getName();
             $group = false === $group ? $collection->getGroupName() : $group;
@@ -110,10 +124,18 @@ final class CollectionLifecycle
                 CollectionInput::assertGroup($group);
             }
             CollectionInput::assertPriority($priority);
+            $this->assertRegistered($readPermission, InvalidLifecycleInputException::FIELD_READ_PERMISSION);
+            $this->assertRegistered($writePermission, InvalidLifecycleInputException::FIELD_WRITE_PERMISSION);
 
             $collection->setName($name);
             $collection->setGroupName($group);
             $collection->setPriority($priority);
+            if (false !== $readPermission) {
+                $collection->setReadPermission($readPermission);
+            }
+            if (false !== $writePermission) {
+                $collection->setWritePermission($writePermission);
+            }
             $entityManager->flush();
             if ($renamed) {
                 $invalidateAfterCommit();
@@ -264,6 +286,14 @@ final class CollectionLifecycle
         }
 
         return DraftToken::of($draft);
+    }
+
+    /** The message names neither the value nor what is registered: the names are the host's. */
+    private function assertRegistered(string|false|null $permission, string $field): void
+    {
+        if (\is_string($permission) && !$this->registeredPermissions->has($permission)) {
+            throw new InvalidLifecycleInputException('The value must be null or a registered permission.', $field);
+        }
     }
 
     private function lockDraft(EntityManagerInterface $entityManager, string $slug, string $token): SchemaVersion

@@ -9,7 +9,9 @@ namespace Dmstr\Collections\Tests\Integration;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Entity\SchemaVersionStatus;
+use Dmstr\Collections\Security\CollectionAccess;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Security\RegisteredPermissions;
 use Dmstr\Collections\State\VisibleCollections;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\Persistence\ManagerRegistry;
@@ -88,7 +90,7 @@ final class VisibleCollectionsTest extends KernelTestCase
         $registry = self::getContainer()->get('doctrine');
         \assert($registry instanceof ManagerRegistry);
 
-        return new VisibleCollections($registry, $checker);
+        return new VisibleCollections($registry, new CollectionAccess(new RegisteredPermissions(CollectionsPermissions::ALL), $checker));
     }
 
     private function collection(string $slug, SchemaVersionStatus ...$statuses): ContentCollection
