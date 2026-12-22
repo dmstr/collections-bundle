@@ -11,6 +11,7 @@ Symfony bundle for structured content. A collection is a named set of content ad
 - [Collections and schema versions](#collections-and-schema-versions)
 - [Schema rules](#schema-rules)
 - [How schemas are stored](#how-schemas-are-stored)
+- [Audit log of schema versions](#audit-log-of-schema-versions)
 - [Permissions](#permissions)
 - [Permissions per collection](#permissions-per-collection)
 - [Collections and schemas API](#collections-and-schemas-api)
@@ -28,9 +29,11 @@ Version 0.1.0 introduced the data model and its migration: the entities `Content
 
 Version 0.2.0 added the API Platform resource `Item` (read one item, list and create, with validation of the item data against the newest published schema version), the service `SchemaVersionPublisher` that publishes a draft schema version, a guard that keeps published versions immutable, concrete OpenAPI paths per collection, and references from item data to entities and to items of other collections, checked at save time and kept in a reference index.
 
-Version 0.3.0 adds the management of collections and their schemas, over REST with the resources `ContentCollection` and `SchemaVersion` and from PHP with the service `CollectionLifecycle`, a complete check of every schema against JSON Schema draft 2020-12, and a storage that keeps schemas as written. It has breaking changes; the [changelog](./CHANGELOG.md) names what a host application has to change. There is no console command.
+Version 0.3.0 added the management of collections and their schemas, over REST with the resources `ContentCollection` and `SchemaVersion` and from PHP with the service `CollectionLifecycle`, a complete check of every schema against JSON Schema draft 2020-12, and a storage that keeps schemas as written.
 
-Not released yet: a collection can name permissions of the host application that are needed to read and to write its items (see [Permissions per collection](#permissions-per-collection)), and the OpenAPI document shows the concrete paths of a collection only to callers who may use them. The [changelog](./CHANGELOG.md) names what changes for a host application and its clients.
+Version 0.4.0 completes the items API: items can be replaced and deleted, tell whether a newer schema version is published than the one they follow, and are found by the first digits of their id. A collection can name permissions of the host application that are needed to read and to write its items (see [Permissions per collection](#permissions-per-collection)), the OpenAPI document shows the concrete paths of a collection only to callers who may use them, and a host with an audit log records the changes of schema versions. It has breaking changes; the [changelog](./CHANGELOG.md) names what changes for a host application and its clients.
+
+There is no console command.
 
 ## Requirements
 
@@ -40,6 +43,8 @@ Not released yet: a collection can name permissions of the host application that
 - `dmstr/api-platform-utils-bundle` `^0.11.1 || ^0.12.0`: the bundle uses its OpenAPI document invalidation, which is released in 0.12.0. There is no release 0.11.1; the alternative only keeps the constraint resolvable in a project that installs a development branch of the utils-bundle under the alias `0.11.1`. It will be narrowed to `^0.12.0`.
 - `opis/json-schema` `^2.6` for the check of schemas and the validation of item data
 - Doctrine ORM 3, DBAL 3, DoctrineBundle and DoctrineMigrationsBundle
+- `gedmo/doctrine-extensions` `^3.20`, whose attributes mark what an audit log records; without an audit log in the host it does nothing
+- optional: `dmstr/doctrine-audit-log-bundle` `^0.4` (see [Audit log of schema versions](#audit-log-of-schema-versions))
 - PostgreSQL 16 or 17 (the bundle uses `jsonb`, `json` and a partial unique index and is tested on both majors)
 
 ## Installation
@@ -86,16 +91,18 @@ All tables carry the prefix `collections_` and a UUID primary key `id`, plus `cr
 |---|---|---|
 | `collections_collection` | `ContentCollection` | `slug` (unique, fixed), `name`, `group_name` (optional free text that groups collections in lists), `priority` (integer, position in lists, ascending, default 0), `read_permission` and `write_permission` (the permissions the collection names, at most 255 characters, null for none; see [Permissions per collection](#permissions-per-collection)) |
 | `collections_schema_version` | `SchemaVersion` | `collection_id`, `version` (unique per collection), `status` (`draft` or `published`; at most one draft per collection, a partial unique index), `schema` (`json`, see [How schemas are stored](#how-schemas-are-stored)), `revision` (counts the writes of the row; Doctrine refuses to write a version that was read at an older one) |
-| `collections_item` | `Item` | `collection_id`, `schema_version_id`, `data` (JSONB) |
+| `collections_item` | `Item` | `collection_id`, `schema_version_id`, `data` (JSONB), `status_reason` (text, null for none; see [Status of an item](#status-of-an-item)) |
 | `collections_item_reference` | `ItemReference` | the reference index: `item_id` (foreign key, `ON DELETE CASCADE`), `field_path`, `target_iri`, `target_type`, `target_identifier`, `target_collection_id` (no foreign key); unique per `item_id`, `field_path`, `target_iri`; no timestamps (see [References](#references)) |
 
 The migration `Version20261222130000` adds `read_permission` and `write_permission`; existing collections name no permission and stay as accessible as before. Migrating down drops both columns with their values, so afterwards only the permissions of the bundle guard the items.
+
+The migration `Version20261222140000` adds `status_reason`, null for existing items. Migrating down drops the column with its values; whether an item is outdated is not stored and does not depend on it.
 
 The entity is called `ContentCollection` rather than `Collection` to avoid confusion with Doctrine's `Collection` interface.
 
 ## Collections and schema versions
 
-The service `Dmstr\Collections\Lifecycle\CollectionLifecycle` is the way to manage collections and their schemas from PHP; the REST operations use it as well (see [Collections and schemas API](#collections-and-schemas-api)). A collection is addressed by its slug and has at most one draft, whose number is one above the highest published version; discarded drafts leave no gap. The published version with the highest number is the current one: new items are validated against it and stored on it.
+The service `Dmstr\Collections\Lifecycle\CollectionLifecycle` is the way to manage collections and their schemas from PHP; the REST operations use it as well (see [Collections and schemas API](#collections-and-schemas-api)). A collection is addressed by its slug and has at most one draft, whose number is one above the highest published version; discarded drafts leave no gap. The published version with the highest number is the current one: whenever an item is saved, it is validated against that version and stored on it.
 
 Inject the service by its class name; it is private in the container, like every service of the bundle.
 
@@ -174,7 +181,7 @@ $token = $lifecycle->draftToken($draft);
 - **No pending changes in the entity manager.** They would be committed along with the change, so the service throws a `\LogicException` and leaves them pending. Flush or clear them first.
 - **Any other exception** closes the entity manager, as a failed flush does. The one exception is a failed refresh of the API documentation (see [Cache and invalidation](#cache-and-invalidation)): the change is committed by then.
 
-Every write locks the collection, then the draft, and decides by what the database holds at that moment. While a write is running, saving items of the same collection waits; the check of the schema, which can take a while, runs before the locks.
+Every write locks the collection, then the draft, and decides by what the database holds at that moment. While a write is running, creating items of the same collection waits; the check of the schema, which can take a while, runs before the locks.
 
 ### SchemaVersionPublisher
 
@@ -220,6 +227,63 @@ The migration `Version20261222120000` converts the column from `jsonb` and adds 
 
 Migrating down converts the column to `jsonb` again, which loses the key order for good, drops `revision`, `group_name` and `priority` with their values, and fails on a schema that contains the escaped null character `\u0000`.
 
+## Audit log of schema versions
+
+A host with an audit log based on Gedmo Loggable gets the history of every schema version. The bundle is made for [`dmstr/doctrine-audit-log-bundle`](https://github.com/dmstr/doctrine-audit-log-bundle) `^0.4`; without an audit log nothing is recorded and nothing has to be configured.
+
+### Setting it up
+
+Install and register that bundle as its README says, including the permission to read the log:
+
+```bash
+composer require 'dmstr/doctrine-audit-log-bundle:^0.4'
+```
+
+It leaves the mapping of its entity to the host. Map the entity and the superclass it extends, and let the database generate its ids, as its migrations set the table up:
+
+```yaml
+# config/packages/doctrine.yaml
+doctrine:
+    orm:
+        identity_generation_preferences:
+            Doctrine\DBAL\Platforms\PostgreSQLPlatform: identity
+        mappings:
+            AuditLog:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/vendor/dmstr/doctrine-audit-log-bundle/src/Entity'
+                prefix: Dmstr\DoctrineAuditLog\Entity
+            GedmoLoggable:
+                type: attribute
+                is_bundle: false
+                dir: '%kernel.project_dir%/vendor/gedmo/doctrine-extensions/src/Loggable/Entity/MappedSuperclass'
+                prefix: Gedmo\Loggable\Entity\MappedSuperclass
+```
+
+`identity_generation_preferences` applies to every entity of the application whose ids use the generation strategy `AUTO`, so check your own entities before setting it. Then run the migrations; that bundle registers the path of its own ones itself:
+
+```bash
+bin/console doctrine:migrations:migrate
+```
+
+### What is recorded
+
+| Change | Data of the entry |
+|---|---|
+| a draft is created | `version`, `status`, `schema` and `collection` with `id` and `slug` |
+| a draft is changed or published | only the changed fields, so `schema` or `status` |
+| a draft is discarded, also along with its collection | `version` and `collection` |
+
+Every entry carries the UUID of the schema version as object id, which connects the entries of one version. `schema` is the JSON text as stored.
+
+Not recorded are items, collections and the permissions they name, changes made with DQL or SQL, saving the same schema again, and refused changes.
+
+### What to keep in mind
+
+- The log does not know the permissions of a collection: whoever may read it sees the schemas of hidden collections and of drafts as well.
+- Each save that changes a draft stores the whole schema, up to 64 KiB. Neither bundle prunes the log.
+- Versions created before the audit log was in use have no entry of their creation; only later changes are recorded.
+
 ## Permissions
 
 The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPermissions`. Every REST operation checks exactly one of them, before anything is read. A collection can name further permissions for its items, see [Permissions per collection](#permissions-per-collection).
@@ -229,7 +293,7 @@ The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPe
 | `collections:schema_write` | create, change and delete collections, name the permissions of a collection, create, change and discard drafts, and see what is not published | `POST /api/collections`, `PATCH` and `DELETE /api/collections/{slug}`, `POST /api/collections/{slug}/schema-versions`, `PUT` and `DELETE /api/collections/{slug}/schema-versions/{version}`; also decides on every path whether unpublished collections and drafts are visible, and shows collections and schema versions, but not items, without the read permission of the collection |
 | `collections:schema_publish` | publish a draft schema version | `POST /api/collections/{slug}/schema-versions/{version}/publish` |
 | `collections:item_read` | read collections, their schema versions and their items | `GET /api/collections`, `GET /api/collections/{slug}`, `GET /api/collections/{slug}/schema-versions`, `GET /api/collections/{slug}/schema-versions/{version}`, `GET /api/collections/{slug}/items` and `GET /api/collections/{slug}/items/{id}`; also when an item is saved with a reference to an item (`x-collection`, see [References](#references)) |
-| `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items` (create is the only write operation so far) |
+| `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items`, `PUT` and `DELETE /api/collections/{slug}/items/{id}` |
 
 The permissions are abstract: the bundle grants none of them to any role and ships no voter that decides them. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter. The operations check them with `is_granted('collections:…')`; a voter that abstains means access denied unless the application's access decision strategy says otherwise. An anonymous request gets the firewall's answer (usually 401), an authenticated one without the permission 403. Both are decided before the slug is looked up, so they do not tell whether a collection exists.
 
@@ -291,7 +355,7 @@ Both fields are part of an answer only for callers with `collections:schema_writ
 ### 404 and 403
 
 - Without the read permission a collection is hidden: it is in no list and no total, and every path below its slug answers 404, exactly like an unknown slug.
-- A caller who may see the collection but lacks its write permission gets 403 when creating an item, with the same answer as without `collections:item_write` and before the body is read.
+- A caller who may see the collection but lacks its write permission gets 403 when creating, replacing or deleting an item, with the same answer as without `collections:item_write`. This is decided before the id is looked up and the body is read, so it says nothing about whether an item exists.
 - `collections:schema_write` is the exception for maintenance: its holder sees and changes a collection, its schema versions and its two permissions without the read permission, and can thus correct a wrong one. The items stay closed: every item path answers 404, and the concrete paths of the collection are not in the caller's OpenAPI document.
 
 ### A permission nobody holds or that is no longer registered
@@ -316,7 +380,7 @@ $itemWriter->create($collection, $data);
 
 `COLLECTION_READ` and `COLLECTION_WRITE` are attributes of the voter, not permissions: they cannot be mapped to a role or named by a collection. The voter does not look at whether the collection has a published version, and it always answers for the current login, not for another user given to `isGrantedForUser()`.
 
-`ItemWriter` does not check whether the caller may write the collection, so ask the voter before calling it. It does check the references in the data for the current caller (see [References](#references)).
+`ItemWriter` does not check whether the caller may write the collection, so ask the voter before calling any of its methods (see [Writing items from PHP](#writing-items-from-php)). It does check the references in the data for the current caller (see [References](#references)).
 
 Without a login, on the command line or in a worker, the voters of the host decide as for an anonymous caller. Normally everything is denied then. A host whose voters grant permissions to anonymous callers, or that sets `allow_if_all_abstain: true` while no voter decides them, grants registered permissions there as well.
 
@@ -485,27 +549,42 @@ This holds for the JSON text of the answer. A client that decodes it into a stru
 
 ## Items API
 
-An item lives below the slug of its collection. All three operations are served by the resource `Item`. The permission in the table is always needed; a collection can name further ones (see [Permissions per collection](#permissions-per-collection)).
+An item lives below the slug of its collection. All five operations are served by the resource `Item`. The permission in the table is always needed; a collection can name further ones (see [Permissions per collection](#permissions-per-collection)).
 
 | Method and path | Operation name | Permission | Answer |
 |---|---|---|---|
 | `GET /api/collections/{slug}/items/{id}` | `collections_item_get` | `collections:item_read` | 200 with the item |
 | `GET /api/collections/{slug}/items` | `collections_item_list` | `collections:item_read` | 200 with the items of the collection, oldest first, paginated by API Platform's pagination settings |
 | `POST /api/collections/{slug}/items` | `collections_item_create` | `collections:item_write` | 201 with the new item |
+| `PUT /api/collections/{slug}/items/{id}` | `collections_item_replace` | `collections:item_write` | 200 with the changed item |
+| `DELETE /api/collections/{slug}/items/{id}` | `collections_item_delete` | `collections:item_write` | 204 |
 
 The name `collections_item_get` is stable: API Platform builds the IRI of an item (`/api/collections/{slug}/items/{id}`) from this operation, so references to items depend on it.
 
-The slug and the id are looked up together: an id that belongs to another collection, an unknown slug, an id that is not a UUID and a partial UUID all answer 404. Only complete UUIDs are accepted, so an item can never be reached through the slug of a collection it does not belong to. The list of an unknown slug is 404 too, not an empty list, so a client can tell a missing collection from an empty one.
+The slug and the id are looked up together: an id that belongs to another collection, an unknown slug and a text that is no id all answer 404. An item can therefore never be reached through the slug of a collection it does not belong to. The list of an unknown slug is 404 too, not an empty list, so a client can tell a missing collection from an empty one.
 
-A collection without a published schema version is 404 on all three paths as well, unless the caller holds `collections:schema_write`. A collection whose read permission the caller lacks is always 404 on them, also with `collections:schema_write` (see [What a caller sees](#what-a-caller-sees)).
+A collection without a published schema version is 404 for all five operations as well, unless the caller holds `collections:schema_write`. A collection whose read permission the caller lacks is always 404 on them, also with `collections:schema_write` (see [What a caller sees](#what-a-caller-sees)).
+
+### Short ids
+
+`GET`, `PUT` and `DELETE` of an item accept the beginning of its id instead of the complete UUID, in upper or lower case:
+
+- the usual spelling with hyphens, cut off anywhere after the first 8 digits: `0193f0a8`, `0193f0a8-5c2e-7`; a hyphen anywhere else than at its usual place is refused;
+- 8 to 32 hexadecimal digits without hyphens: `0193f0a85c2e7`.
+
+Everything else is no id and answers 404, other spellings of a UUID such as Base58 and Base32 included. Only the items of the collection in the path are searched. When several of them start with the digits, the answer is 409, which names none of them, and nothing is read or changed; send more digits then. The ids are UUIDs of version 7, which start with the time of creation: items created within about a minute share their first 8 digits.
+
+Answers always contain the complete UUID, in `@id` as well as in `id`. A short id is only a way to address an item in a request: IRIs, and so the references in item data, need the complete UUID with hyphens. Store that one, because a short id that is unique today may be ambiguous tomorrow.
 
 ### Envelope
 
-An item is returned as an envelope of three fields besides the JSON-LD keys:
+An item is returned as an envelope of five fields besides the JSON-LD keys, all of them always present:
 
 - `id`: the UUID of the item;
 - `schemaVersion`: the number of the schema version the data belongs to (an integer within the collection, not the UUID of the version);
-- `data`: the content, as stored.
+- `data`: the content, as stored;
+- `status`: `valid` or `outdated` (see [Status of an item](#status-of-an-item));
+- `statusReason`: why the item is outdated, `null` when it is valid.
 
 ```http
 GET /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
@@ -522,11 +601,17 @@ Accept: application/ld+json
     "data": {
         "title": "Chair",
         "price": 12.5
-    }
+    },
+    "status": "valid",
+    "statusReason": null
 }
 ```
 
-An item keeps the schema version it was created on. When a newer version is published, existing items are not migrated; `schemaVersion` tells a client which schema the data follows.
+### Status of an item
+
+When a newer schema version is published, existing items are not migrated: they keep their data and their `schemaVersion`, which tells a client which schema the data follows, and are `outdated` from then on. `statusReason` is `A newer schema version is published.`, or the text in the column `status_reason` when there is one; the bundle itself does not write one. A draft changes nothing, and in a collection without a published version every item is `valid`.
+
+An outdated item can be read and deleted like any other. It becomes `valid` with the next accepted change: a `PUT` whose data is valid against the newest published version lifts it to that version and clears the stored reason, even when the data stays the same. A `PUT` whose data is not valid there is 422 with the violations against the newest version, and the item stays as it is.
 
 ### Creating an item
 
@@ -540,7 +625,64 @@ Accept: application/ld+json
 {"data": {"title": "Table", "price": 49}}
 ```
 
-The bundle validates `data` against the newest published schema version of the collection and stores the item on that version; the answer is 201 with the envelope. Drafts never count. When the collection has no published version, a caller with `collections:schema_write` gets 422, because there is nothing to validate against, and everybody else 404. When the caller may see the collection but lacks the write permission it names, the answer is 403, before the body is read.
+The bundle validates `data` against the newest published schema version of the collection and stores the item on that version; the answer is 201 with the envelope. Drafts never count. When the collection has no published version, a caller with `collections:schema_write` gets 422, because there is nothing to validate against, and everybody else 404. When the caller may see the collection but lacks the write permission it names, the answer is 403, before the body is read. The content type of the request is not checked.
+
+### Replacing an item
+
+`PUT` takes the same body as `POST` and replaces the whole content: a property that is not sent is gone afterwards. There is no `PATCH`.
+
+```http
+PUT /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
+Content-Type: application/ld+json
+Accept: application/ld+json
+
+{"data": {"title": "Chair", "price": 15}}
+```
+
+- The data is checked like that of a new item, against the newest published schema version, whichever version the item is on. The answer is 200 with the envelope.
+- `PUT` never creates an item; an unknown id is 404.
+- The content type is `application/ld+json` or `application/json`; any other or a missing one is 415.
+- Sending the content an up-to-date item already has, in whatever key order, is 200 and writes nothing.
+- The last writer wins. Changes of the same item are carried out one after the other, and there is no token or version by which a client could notice that somebody else has changed the item since it was read.
+- When a schema version is published while a change is running, the item may end up on the version before it and be `outdated`.
+
+### Deleting an item
+
+`DELETE` removes the item and its entries in the reference index for good and answers 204. Items that refer to it are neither checked nor changed; [Limits and known limitations](#limits-and-known-limitations) names the consequences.
+
+```http
+DELETE /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
+```
+
+### Order of the checks
+
+`PUT` and `DELETE` are decided in this order, and the first refusal is the answer:
+
+1. 401 without a login, 403 without `collections:item_write`;
+2. 404 when the collection is unknown or hidden from the caller;
+3. 403 when the caller lacks the write permission the collection names;
+4. 404 when the collection has no such item or the id is none, 409 when a short id is ambiguous;
+5. for `PUT`: 415 for the content type, 413 for a body that is too large, 400 for one that is not `{"data": {...}}` or nested too deep, 422 for the data.
+
+A hidden collection therefore answers exactly like an unknown slug, whatever id or body is sent. An item that another caller deletes in the meantime is 404.
+
+### Writing items from PHP
+
+The service `Dmstr\Collections\Item\ItemWriter` is the way to write items from PHP; the REST operations use it as well.
+
+| Method | What it does |
+|---|---|
+| `create($collection, $data)` | Creates an item and returns it. |
+| `replace($collection, $id, $data)` | Replaces the content of the item with this id, complete or short, and returns the item. |
+| `update($item, $data)` | The same for an item the caller holds as object. |
+| `delete($collection, $id)` | Deletes the item with this id, complete or short. |
+| `resolve($collection, $id)` | Returns the complete id as `Uuid`, for a caller that has to know whether the item exists before it reads the data. |
+
+`$collection` is a `ContentCollection`, `$data` the content decoded with objects (`json_decode($json)`). The refusals are in `Dmstr\Collections\Item`: `ItemNotFoundException`, `AmbiguousItemIdException` and `ItemWriteRefusedException`, whose `violations` name the refused parts of the data. Nothing was written then, and the entity manager stays open; any other exception during the write rolls back and closes it.
+
+- **Permissions.** The service does not check whether the caller may write the collection; ask the [voter](#checking-access-in-your-own-code) before. It does check the references in the data for the current caller.
+- **No open transaction and no pending changes.** `replace()`, `update()` and `delete()` lock the item and read it again, so call them outside a transaction and flush pending changes first. Unlike `CollectionLifecycle` the service does not refuse otherwise: pending changes of the item are lost, and those of other entities are written along.
+- **Status.** `Item::getStatus()` and `getStatusReason()` depend on the current version of the collection, which is loaded only for the answers of the API. Set it with `Item::setCurrentVersion()` before; without it every item looks `valid`.
 
 ## References
 
@@ -570,7 +712,7 @@ A reference field stands at the root or below chains of `properties` and `items`
 
 ### Checks when an item is saved
 
-Every save goes through `Dmstr\Collections\Item\ItemWriter` (`create()`, used by `POST`, and `update()` for services). After the data matched the schema of the newest published version, the values at reference fields are checked in this order:
+Every save goes through `Dmstr\Collections\Item\ItemWriter` (`create()`, used by `POST`, `replace()`, used by `PUT`, and `update()` for services). After the data matched the schema of the newest published version, the values at reference fields are checked in this order:
 
 1. **Limits**, before anything is resolved: at most 100 reference values per item, counted over all reference fields; every non-null value counts, duplicates and values of the wrong type included (a missing property, `null` and an empty array count nothing). A value longer than 1024 bytes is refused.
 2. **Form**: a non-empty string that starts with `/` but not with `//`.
@@ -582,9 +724,9 @@ Every save goes through `Dmstr\Collections\Item\ItemWriter` (`create()`, used by
 
 A refused value is 422 in the form described under [Errors](#errors), with `propertyPath` at the value, the array index included (`data/owner`, `data/related/2`, `data/contacts/1/person`). Steps 2 to 7 all give the one message `The value is not a valid reference for this field.`, so the answer does not tell a missing target from an unreadable or wrong one. The limits have their own messages: `The data holds more than 100 references.` (at `data`) and `The reference is longer than 1024 bytes.` (at the value). Nothing is written when a save is refused.
 
-`update()` validates against the newest published version as well, never against the item's own version: valid data lifts the item to that version, invalid data is refused and the item keeps its version, data and index entries. An update whose data (compared without key order) and version are unchanged does not rewrite the item row, so `updated_at` stays.
+A change is validated against the newest published version as well, never against the item's own version: valid data lifts the item to that version, invalid data is refused and the item keeps its version, data and index entries. A change whose data (compared without key order) and version are the stored ones does not rewrite the item row, so `updated_at` stays.
 
-Every save checks all references of the item again for the current caller, not only the changed ones. `update()` therefore refuses an unchanged reference once the caller can no longer read its target, for example because the target's collection now names a read permission the caller lacks.
+Every save checks all references of the item again for the current caller, not only the changed ones. A change therefore refuses an unchanged reference once its target has been deleted or the caller can no longer read it, for example because the target's collection now names a read permission the caller lacks.
 
 ### Reference index
 
@@ -595,14 +737,12 @@ Each save writes the references of the item into `collections_item_reference`, i
 | Status | Cause |
 |---|---|
 | 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object |
-| 401 / 403 | not logged in / logged in without the permission of the operation; decided before 404, whether the collection exists or not. Creating an item is also 403 without the write permission the collection names, for a caller who may see the collection |
-| 404 | unknown slug, or a collection or draft the caller may not see; on the item paths also a collection whose read permission the caller lacks; unknown or foreign item id; unknown version number when reading; a `{version}` that is not written as a positive integer up to 2147483647 (`01`, `1abc`) |
-| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied |
+| 401 / 403 | not logged in / logged in without the permission of the operation; decided before 404, whether the collection exists or not. Creating, replacing and deleting an item is also 403 without the write permission the collection names, for a caller who may see the collection |
+| 404 | unknown slug, or a collection or draft the caller may not see; on the item paths also a collection whose read permission the caller lacks; unknown or foreign item id, or a text that is no id; unknown version number when reading; a `{version}` that is not written as a positive integer up to 2147483647 (`01`, `1abc`) |
+| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id |
 | 413 | the body is larger than 64 KiB (items) or 256 KiB (collections and schema versions) |
-| 415 | the content type is not accepted (collections and schema versions; see [Collections and schemas API](#collections-and-schemas-api)) |
+| 415 | the content type is missing or not accepted (collections and schema versions, see [Collections and schemas API](#collections-and-schemas-api), and `PUT` of an item; not checked when an item is created) |
 | 422 | collections and schema versions: a value is missing or not valid, a permission is not registered, a key is unknown, the draft token is missing or not a string, or the schema breaks the [schema rules](#schema-rules); items: the collection has no published schema version, its schema cannot be applied, `data` does not match the schema, or a reference is refused (see [References](#references)) |
-
-An item id that is not a complete UUID is the one case in which 404 comes before 401 and 403: the answer is the same for every caller and every collection.
 
 ### Refused collections and schemas
 
@@ -658,6 +798,8 @@ The operations of `ContentCollection` and `SchemaVersion` appear in the OpenAPI 
 | `/api/collections/<slug>/items` | `GET` | `collections_<name>_item_list` |
 | `/api/collections/<slug>/items` | `POST` | `collections_<name>_item_create` |
 | `/api/collections/<slug>/items/{id}` | `GET` | `collections_<name>_item_get` |
+| `/api/collections/<slug>/items/{id}` | `PUT` | `collections_<name>_item_replace` |
+| `/api/collections/<slug>/items/{id}` | `DELETE` | `collections_<name>_item_delete` |
 
 `<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over as stored, with its key order and empty objects (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that `1.0` is written as `1` and that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything; a `$ref` inside `const`, `default`, `enum`, `examples` or `example` is data and stays.
 
@@ -665,7 +807,7 @@ Both kinds of path exist side by side for different readers. The generic paths a
 
 ### What a caller finds in the document
 
-The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST` to those who may write them. A caller with only `collections:item_write` finds `POST` alone, an anonymous caller normally none of them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
+The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. A caller with only `collections:item_write` finds these three without `GET`, an anonymous caller normally none of them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
 
 A client or code generator that needs the concrete paths has to fetch the document with a login that holds these permissions. A document exported on the command line (`api:openapi:export`) has no caller and contains everything.
 
@@ -690,15 +832,19 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - Validation uses standard JSON Schema only: the extensions of `opis/json-schema` (filters, mappers, templates, globals, slots, pragmas, `$data`, defaults that write into the data) are switched off, and nothing is loaded from outside.
 - A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
 - A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
-- Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
-- Items can only be created over REST; there is no operation to change or delete them yet.
-- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Nothing protects a target from being deleted: its index entries stay behind as orphans. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical. There is no reverse lookup ("which items reference this target") in the API yet.
+- Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. Reading an item and sending its data back unchanged with `PUT` can therefore be refused: 422 where the schema demands an object, 400 when `data` itself is empty. Send `{}` at these places. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
+- Deleting an item is final: there is no trash, and the audit log does not record items.
+- Changes of an item have no draft token or other protection against overwriting: the last writer wins.
+- Who holds `collections:item_write` without `collections:item_read` can replace or delete items by a short id without ever having seen them. A 409 tells such a caller that several items start with the digits.
+- `hydra:operation` in the answer of a single item lists `PUT` and `DELETE` also for callers who hold `collections:item_write` but lack the write permission of the collection, because the utils-bundle checks only the permission of the operation. The call itself is 403. The same holds for `POST` in the list. The OpenAPI document shows the concrete operations correctly.
+- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Nothing protects a target from being deleted, and nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical. There is no reverse lookup ("which items reference this target") in the API yet.
 - Slugs of hidden collections can still be seen in two places: stored item data keeps the IRIs of its references, which contain the slug, and the `x-collection` of a reference field in a readable schema names its target collection. Neither is hidden or removed; do not put anything confidential into a slug.
 - When two slugs give the same name in the OpenAPI document, the suffix of the later one can hint at a hidden collection with the other slug.
 - A string in a readable schema that starts with `#/components/schemas/` and names the component of a hidden collection keeps that component in the document of every caller who sees the readable schema. The permission to write schemas therefore belongs to trusted people for this reason as well.
 - Every request for the OpenAPI document reads the database when it has concrete paths, also with a filled cache. The migrations must have run before, otherwise the request fails.
 - A permission that no role holds locks everybody out of what it guards, and one that is no longer registered grants nothing; both can be corrected with `collections:schema_write` (see [Permissions per collection](#permissions-per-collection)).
-- `ItemWriter::update()` refuses an unchanged reference once its target is no longer readable for the caller, because every save checks all references.
+- References are checked for the current caller at every save, the unchanged ones included. Who cannot read the target of a reference can neither change the referring item while keeping the reference nor lift it to a newer schema version. This also concerns code without a login, on the command line or in a worker.
+- The audit log of the host shows the schemas of hidden collections and drafts to whoever may read it (see [Audit log of schema versions](#audit-log-of-schema-versions)).
 
 ## Development and tests
 
@@ -718,7 +864,7 @@ vendor/bin/phpunit --testsuite unit
 vendor/bin/phpunit --testsuite integration
 ```
 
-The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, lifecycle, publishing and OpenAPI tests. The race tests start a second PHP process with a database connection of its own, so `proc_open` must be available. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resources only because the bundle registers them. It answers in JSON-LD, the default, and in plain JSON. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the permissions the user holds, comma-separated; a fail-closed test voter grants exactly those. Besides the bundle's permissions the kernel announces four of its own (`TestKernel::HOST_PERMISSIONS`), which the test collections name.
+The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, lifecycle, publishing, audit log and OpenAPI tests. The audit log tests boot the kernel in an environment of its own, `audit`, which adds `dmstr/doctrine-audit-log-bundle`; every other test runs without it. The race tests start a second PHP process with a database connection of its own, so `proc_open` must be available. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resources only because the bundle registers them. It answers in JSON-LD, the default, and in plain JSON. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the permissions the user holds, comma-separated; a fail-closed test voter grants exactly those. Besides the bundle's permissions the kernel announces four of its own (`TestKernel::HOST_PERMISSIONS`), which the test collections name.
 
 The kernel reads the server from `DATABASE_URL`; override it for another server or major version:
 
