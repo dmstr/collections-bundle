@@ -261,7 +261,7 @@ final class CollectionsBundle extends AbstractBundle
             ->tag('doctrine.event_listener', ['event' => 'onFlush', 'priority' => -500]);
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
-            ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
+            ->args([service('.inner'), service(PublishedSchemaVersions::class), service(FilterFieldReader::class)]);
         $services->set(CollectionVisibilityOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionVisibilityOpenApiFactory::DECORATION_PRIORITY)
             ->args([

@@ -6,6 +6,23 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+The items of a collection can be filtered and sorted by the fields of its schema, and the OpenAPI document names the parameters. There is no migration and nothing to configure. Check whether clients send query parameters to the list of items that it ignored so far (see "Changed").
+
+### Added
+
+- Filters for `GET /collections/{slug}/items` by the top-level fields of the newest published schema version, derived from their type: `field=` and `field[contains]=` for text (whatever the case), `field[after]=` and `field[before]=` for `date` and `date-time`, `field=` and `field[]=` for an `enum` of strings, `field=`, `field[gte]=` and `field[lte]=` for numbers, `field=true` and `field=false` for booleans. Several filters must all hold. An item without a value of the type of the field matches none. Arrays, objects, reference fields and composed types have no filters.
+- Sorting of that list with `order[field]=asc` or `desc` by every such field except booleans, by several in the order of the request (at most 100). Items without a usable value come last in both directions.
+- The concrete list operation of a collection in the OpenAPI document names exactly these parameters, with their types and enum values. Only callers who may read the items see them, and publishing a schema version updates them.
+- The DQL functions `COLLECTIONS_TEXT`, `COLLECTIONS_NUMBER`, `COLLECTIONS_BOOLEAN`, `COLLECTIONS_DATE` and `COLLECTIONS_DATE_TIME`, which the bundle registers for these queries.
+
+### Changed
+
+- Query parameters the list of items ignored so far now filter or sort it when they name a field of the schema, and answer 400 with the reason in `detail` when the value, the filter or the direction is not valid; `order` without brackets is always 400. Parameters that name no field are still ignored, and the order without `order` is still oldest first. 401, 403 and 404 are decided before.
+- Fields named `order` or like a paging parameter of the host (`page`, `itemsPerPage`, `pagination`, `partial`) cannot be filtered, only sorted by. Fields whose name contains square brackets can be neither.
+- The list of items is exempt from API Platform's strict validation of query parameters, because its filters depend on the collection. In a host that has it turned on, unknown parameters of this list are ignored instead of refused.
+
 ## [0.4.0] - 2026-12-22
 
 Items can be replaced and deleted, tell whether they are outdated and are found by the first digits of their id; a collection can name permissions of the host for its items; and an audit log of the host records the changes of schema versions. What a host has to do:
@@ -123,7 +140,8 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.4.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.5.0...HEAD
+[0.5.0]: https://github.com/dmstr/collections-bundle/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/dmstr/collections-bundle/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/dmstr/collections-bundle/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/dmstr/collections-bundle/compare/0.1.0...0.2.0

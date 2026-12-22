@@ -33,6 +33,8 @@ Version 0.3.0 added the management of collections and their schemas, over REST w
 
 Version 0.4.0 completes the items API: items can be replaced and deleted, tell whether a newer schema version is published than the one they follow, and are found by the first digits of their id. A collection can name permissions of the host application that are needed to read and to write its items (see [Permissions per collection](#permissions-per-collection)), the OpenAPI document shows the concrete paths of a collection only to callers who may use them, and a host with an audit log records the changes of schema versions. It has breaking changes; the [changelog](./CHANGELOG.md) names what changes for a host application and its clients.
 
+Version 0.5.0 lets clients filter and sort the items of a collection by the fields of its schema (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); the OpenAPI document names the parameters of every collection.
+
 There is no console command.
 
 ## Requirements
@@ -66,7 +68,7 @@ return [
 
 The utils-bundle needs a credential encryption key (`dmstr_api_platform_utils.credential_encryption.key`, 32 raw bytes); see its README.
 
-The bundle prepends its Doctrine configuration, so there is nothing to add by hand: the ORM mapping `Collections` (attributes in `./src/Entity`, prefix `Dmstr\Collections\Entity`), the DBAL type `collections_schema_json` of the schema column and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
+The bundle prepends its Doctrine configuration, so there is nothing to add by hand: the ORM mapping `Collections` (attributes in `./src/Entity`, prefix `Dmstr\Collections\Entity`), the DBAL type `collections_schema_json` of the schema column, the DQL functions of the item filters, whose names start with `COLLECTIONS_`, and the migrations path of the namespace `Dmstr\Collections\Migrations`. Create the tables with the application's migrations:
 
 ```bash
 bin/console doctrine:migrations:migrate
@@ -554,7 +556,7 @@ An item lives below the slug of its collection. All five operations are served b
 | Method and path | Operation name | Permission | Answer |
 |---|---|---|---|
 | `GET /api/collections/{slug}/items/{id}` | `collections_item_get` | `collections:item_read` | 200 with the item |
-| `GET /api/collections/{slug}/items` | `collections_item_list` | `collections:item_read` | 200 with the items of the collection, oldest first, paginated by API Platform's pagination settings |
+| `GET /api/collections/{slug}/items` | `collections_item_list` | `collections:item_read` | 200 with the items of the collection, filtered and sorted by the query (see [Filtering and sorting the list](#filtering-and-sorting-the-list)), otherwise oldest first, paginated by API Platform's pagination settings |
 | `POST /api/collections/{slug}/items` | `collections_item_create` | `collections:item_write` | 201 with the new item |
 | `PUT /api/collections/{slug}/items/{id}` | `collections_item_replace` | `collections:item_write` | 200 with the changed item |
 | `DELETE /api/collections/{slug}/items/{id}` | `collections_item_delete` | `collections:item_write` | 204 |
@@ -612,6 +614,50 @@ Accept: application/ld+json
 When a newer schema version is published, existing items are not migrated: they keep their data and their `schemaVersion`, which tells a client which schema the data follows, and are `outdated` from then on. `statusReason` is `A newer schema version is published.`, or the text in the column `status_reason` when there is one; the bundle itself does not write one. A draft changes nothing, and in a collection without a published version every item is `valid`.
 
 An outdated item can be read and deleted like any other. It becomes `valid` with the next accepted change: a `PUT` whose data is valid against the newest published version lifts it to that version and clears the stored reason, even when the data stays the same. A `PUT` whose data is not valid there is 422 with the violations against the newest version, and the item stays as it is.
+
+### Filtering and sorting the list
+
+`GET /api/collections/{slug}/items` filters and sorts by the fields of the item data. Nobody configures this: the fields and their filters follow from the newest published schema version of the collection, and publishing a new version changes them with the next request. The [OpenAPI document](#openapi-document) names the parameters of every collection.
+
+```http
+GET /api/collections/products/items?title[contains]=chair&price[lte]=50&order[price]=desc
+Accept: application/ld+json
+```
+
+| Field in the schema | Filters | Syntax | Sortable |
+|---|---|---|---|
+| `string` | equal, contains | `title=chair`, `title[contains]=chair` | yes |
+| `string` with `format` `date` or `date-time` | from, to | `day[after]=2026-01-01`, `day[before]=2026-01-31` | yes |
+| `enum` of strings | one value, one of several | `size=s`, `size[]=s&size[]=m` | yes, alphabetically |
+| `number`, `integer` | equal, from, to | `price=5`, `price[gte]=5`, `price[lte]=10` | yes |
+| `boolean` | equal | `active=true`, `active=false` | no |
+| `array`, `object` | none | | no |
+
+Which fields count:
+
+- Only the fields directly below `properties` of the root, not those of nested objects. A schema with `$ref` or `allOf` at its root has none, and neither has a collection without a published version.
+- A type together with `null` counts as that type, an `enum` of strings (and `null`) without `type` as enum, and a `$ref` at the field as the schema it points to, unless `type`, `enum`, `const` or `format` stands next to it. An `enum` of strings goes before `format`; any other `format` than `date` and `date-time` is plain text.
+- Not filterable and not sortable are [reference fields](#references), fields with several types besides `null`, and fields with `allOf`, `anyOf` or `oneOf`.
+
+How filters compare:
+
+- Several filters must all hold; of several values of an enum one is enough.
+- Plain text is compared whatever the case, enum values exactly. `%` and `_` are ordinary characters.
+- `after`, `before`, `gte` and `lte` include the given value. Numbers are compared by value, so `5`, `5.0` and `5e0` are the same.
+- A `date` field takes a date (`YYYY-MM-DD`) only. A `date-time` field is compared as a point in time, whatever the offsets; its filter takes a date and time or a bare date, which means the whole day in UTC: `at[after]=2026-01-10` starts with its first instant, `at[before]=2026-01-10` ends with its last. A time without an offset is read as UTC, in items as well as in filters. Write the plus sign of an offset as `%2B` (`2026-01-10T12:00:00%2B02:00`).
+- An item in which the field is missing, `null` or of another type than in the newest version matches no filter on that field. This mostly concerns outdated items.
+- An empty value is a value: `title=` finds the items whose text is empty, `title[contains]=` all that have a text. For an enum it is accepted only when the enum contains the empty string, for every other field it is 400.
+
+`order[<field>]` sorts, with `asc` or `desc` in lower case. Several count in the order of the request, and items that are equal in all of them follow oldest first, so pages fit together. Items without a usable value come last in both directions; sorting never removes an item. An enum value the newest version no longer lists still sorts as text. Without `order` the list is oldest first.
+
+A parameter that names no field to filter or sort by is ignored. One that does and cannot be applied is 400, with the parameter and the reason in `detail`: a value of the wrong form, an enum value the newest version does not list, a filter the field does not have, another direction than `asc` and `desc`. `order` without a field in brackets is always 400. The checks come in this order: 401 without a login, 403 without `collections:item_read`, 404 when the collection is unknown or hidden from the caller, and only then 400, so a filter never tells of a hidden collection.
+
+Some names do not work as filter:
+
+- **Reserved names.** `order` and the paging parameters, by default `page`, `itemsPerPage`, `pagination` and `partial` or the names the host gave them (`api_platform.collection.pagination`), keep their meaning, also while the host has the paging option turned off. A field with such a name cannot be filtered, but it can be sorted by: `order[page]=asc`.
+- **Names that cannot be written in a query.** A field whose name contains `[`, `]` or a null byte, is empty or consists of white space only can be neither filtered nor sorted by.
+
+The schema rules allow both, and items can have such fields. Every other name works; encode it as usual in a URL.
 
 ### Creating an item
 
@@ -736,7 +782,7 @@ Each save writes the references of the item into `collections_item_reference`, i
 
 | Status | Cause |
 |---|---|
-| 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object |
+| 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object. For the list of items: a filter or `order` cannot be applied (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); `detail` names the parameter and the reason, never the value |
 | 401 / 403 | not logged in / logged in without the permission of the operation; decided before 404, whether the collection exists or not. Creating, replacing and deleting an item is also 403 without the write permission the collection names, for a caller who may see the collection |
 | 404 | unknown slug, or a collection or draft the caller may not see; on the item paths also a collection whose read permission the caller lacks; unknown or foreign item id, or a text that is no id; unknown version number when reading; a `{version}` that is not written as a positive integer up to 2147483647 (`01`, `1abc`) |
 | 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id |
@@ -803,11 +849,13 @@ The operations of `ContentCollection` and `SchemaVersion` appear in the OpenAPI 
 
 `<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over as stored, with its key order and empty objects (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that `1.0` is written as `1` and that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything; a `$ref` inside `const`, `default`, `enum`, `examples` or `example` is data and stays.
 
+The concrete list operation also names the query parameters by which the items of that collection can be [filtered and sorted](#filtering-and-sorting-the-list), derived from the same schema version: one per filter of a field, with its type and for an enum the allowed values (`size` and `size[]`), and `order[<field>]` per sortable field. A field with a reserved name appears only there, as `order[page]`. The generic list operation names none of them, because they differ per collection. The parameters are part of the cached document and change with the next published version; a draft changes nothing.
+
 Both kinds of path exist side by side for different readers. The generic paths are the real API Platform operations, valid for every collection, also one created after the document was built. The concrete paths give a client or code generator a typed operation per collection. The routing is the same: a concrete path is served by the generic route. A collection is left out when its slug is not a plain path segment (`A-Z a-z 0-9 . _ ~ -`), when its published schema breaks the rules on size, depth, `$ref`, refused keywords or reference fields (written past the services), or when the concrete path already exists in the document.
 
 ### What a caller finds in the document
 
-The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. A caller with only `collections:item_write` finds these three without `GET`, an anonymous caller normally none of them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
+The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. A caller with only `collections:item_write` finds these three without `GET`, an anonymous caller normally none of them. The filter and sort parameters belong to `GET`, so only callers who may read the items see them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
 
 A client or code generator that needs the concrete paths has to fetch the document with a login that holds these permissions. A document exported on the command line (`api:openapi:export`) has no caller and contains everything.
 
@@ -833,6 +881,15 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
 - A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
 - Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. Reading an item and sending its data back unchanged with `PUT` can therefore be refused: 422 where the schema demands an object, 400 when `data` itself is empty. Send `{}` at these places. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
+- Filters and sorting use no index: every filtered or sorted request reads all items of the collection.
+- Filters: a number has at most 400 characters and an exponent between -400 and 400, a date with time at most 64 characters and an offset below 16 hours; anything beyond is 400. An item whose date and time PostgreSQL cannot hold counts as one without a value.
+- Sorting: at most 100 fields per request (400).
+- Integers beyond 64 bits are rounded when an item is saved, so a filter for the exact number may not find it.
+- The order of text and enum values follows the collation of the database, and so may tell upper from lower case although the filters do not. Which letters besides `A-Z` count as the same in both cases is up to the database as well.
+- PHP keeps only the later form when a parameter is sent both with and without brackets: `price=5&price[gte]=3` filters by `price[gte]=3` alone. The same holds for a parameter without brackets that is sent twice.
+- A `+` that is not encoded arrives as a space, so `at[after]=2026-01-01T00:00:00+02:00` is 400; write `%2B02:00`.
+- Sorting by a field whose name consists of digits only gets lost in the paging links: API Platform writes `order[5]` as `order[]` into `hydra:next`. Clients that sort by such a field set `page` themselves. `order[]=asc` is read as sorting by the field named `0`.
+- An outdated item can hold an enum value the newest version no longer lists. Filtering by that value is 400, and there is no filter by `status` or `schemaVersion`.
 - Deleting an item is final: there is no trash, and the audit log does not record items.
 - Changes of an item have no draft token or other protection against overwriting: the last writer wins.
 - Who holds `collections:item_write` without `collections:item_read` can replace or delete items by a short id without ever having seen them. A 409 tells such a caller that several items start with the digits.
