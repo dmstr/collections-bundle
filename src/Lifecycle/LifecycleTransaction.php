@@ -8,6 +8,7 @@ namespace Dmstr\Collections\Lifecycle;
 
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Publish\PublishRefusedException;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -19,7 +20,8 @@ use Doctrine\Persistence\ManagerRegistry;
  *
  * The transaction is handled by hand, because
  * `EntityManager::wrapInTransaction()` closes the entity manager on every
- * exception, also when the write only refused the change.
+ * exception, also when the write only refused the change. Here a refusal
+ * keeps it open, provided it is thrown before anything is changed.
  *
  * @internal
  */
@@ -33,7 +35,9 @@ final class LifecycleTransaction
 
     /**
      * Runs $write in a transaction and commits it. On any exception it
-     * rolls back and rethrows; nothing is invalidated then.
+     * rolls back and rethrows; nothing is invalidated then. Unless the
+     * exception is a refusal, the entity manager is closed as well, because
+     * its objects may show a change that was never stored.
      *
      * $write flushes what it changed. It calls its second argument when the
      * API documentation shows the change; the invalidation then follows the
@@ -43,12 +47,10 @@ final class LifecycleTransaction
      * @template T
      *
      * @param \Closure(EntityManagerInterface, \Closure(): void): T $write
-     * @param (\Closure(\Throwable): void)|null                     $undo  takes back changes in memory after the rollback; not
-     *                                                                     called when the entity manager is closed
      *
      * @return T
      */
-    public function run(\Closure $write, ?\Closure $undo = null): mixed
+    public function run(\Closure $write): mixed
     {
         $entityManager = $this->entityManager();
         $connection = $entityManager->getConnection();
@@ -60,12 +62,14 @@ final class LifecycleTransaction
                 $invalidate = true;
             });
             $connection->commit();
+        } catch (LifecycleRefusedException|PublishRefusedException $e) {
+            $connection->rollBack();
+
+            throw $e;
         } catch (\Throwable $e) {
+            $entityManager->close();
             if ($connection->isTransactionActive()) {
                 $connection->rollBack();
-            }
-            if (null !== $undo && $entityManager->isOpen()) {
-                $undo($e);
             }
 
             throw $e;

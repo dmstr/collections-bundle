@@ -7,8 +7,8 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Doctrine;
 
 /**
- * A flush tried to change the schema or the status of a published schema
- * version ({@see PublishedSchemaVersionGuard}).
+ * A flush tried to change ({@see PublishedSchemaVersionGuard}) or to delete
+ * ({@see SchemaVersionDeletionGuard}) a published schema version.
  */
 final class PublishedSchemaVersionChangedException extends \LogicException
 {

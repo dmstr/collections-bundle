@@ -16,8 +16,8 @@ use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\Publish\PublishRefusedException;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Tests\Kernel\LifecycleServices;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
-use Dmstr\Collections\Validation\ItemDataValidator;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use PHPUnit\Framework\Attributes\Group;
@@ -172,7 +172,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
                 'price' => ['$ref' => '#/$defs/price'],
                 'tags' => ['type' => 'array', 'items' => ['$ref' => '#/definitions/tag']],
                 'parent' => ['$ref' => '#'],
-                'meta' => ['type' => 'object', 'properties' => []],
+                'meta' => ['type' => 'object', 'properties' => new \stdClass()],
             ],
             '$defs' => ['price' => ['type' => 'number', 'minimum' => 0]],
             'definitions' => ['tag' => ['type' => 'string']],
@@ -471,7 +471,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         $registry = self::getContainer()->get('doctrine');
         self::assertInstanceOf(ManagerRegistry::class, $registry);
 
-        return new SchemaVersionPublisher($registry, new ItemDataValidator(), $this->invalidator());
+        return LifecycleServices::publisher($registry, $this->invalidator());
     }
 
     private function invalidator(): OpenApiDocumentInvalidatorInterface

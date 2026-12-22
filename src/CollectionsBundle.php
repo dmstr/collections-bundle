@@ -9,8 +9,13 @@ namespace Dmstr\Collections;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
+use Dmstr\Collections\Doctrine\SchemaVersionDeletionGuard;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
+use Dmstr\Collections\Lifecycle\CollectionLifecycle;
+use Dmstr\Collections\Lifecycle\DraftPublication;
+use Dmstr\Collections\Lifecycle\LifecycleTransaction;
+use Dmstr\Collections\Lifecycle\StoredVersions;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
@@ -49,9 +54,13 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
  *  - the {@see SchemaChecker}, the complete check of a schema;
- *  - the {@see SchemaVersionPublisher}, the guard that keeps published
- *    versions immutable ({@see PublishedSchemaVersionGuard}) and the
- *    concrete item paths per published collection in the OpenAPI document
+ *  - the {@see CollectionLifecycle}, the one way to create, change and
+ *    delete collections and to take their schemas from draft to published
+ *    version;
+ *  - the {@see SchemaVersionPublisher}, which publishes a draft held as
+ *    object, the guards that keep published versions immutable
+ *    ({@see PublishedSchemaVersionGuard}, {@see SchemaVersionDeletionGuard})
+ *    and the concrete item paths per published collection in the OpenAPI document
  *    ({@see CollectionItemsOpenApiFactory}).
  */
 final class CollectionsBundle extends AbstractBundle
@@ -115,11 +124,29 @@ final class CollectionsBundle extends AbstractBundle
             ->args([service(ItemWriter::class)])
             ->tag('api_platform.state_processor');
 
+        // The lifecycle of collections and their schemas.
+        $services->set(LifecycleTransaction::class)
+            ->args([service('doctrine'), service(OpenApiDocumentInvalidatorInterface::class)]);
+        $services->set(StoredVersions::class)
+            ->args([service(PublishedSchemaVersions::class)]);
+        $services->set(DraftPublication::class)
+            ->args([service(LifecycleTransaction::class), service(SchemaChecker::class), service(StoredVersions::class)]);
+        $services->set(CollectionLifecycle::class)
+            ->args([
+                service(LifecycleTransaction::class),
+                service(StoredVersions::class),
+                service(DraftPublication::class),
+                service(SchemaChecker::class),
+            ]);
+
         // Publishing, immutability of published versions and the API documentation per collection.
         $services->set(SchemaVersionPublisher::class)
-            ->args([service('doctrine'), service(ItemDataValidator::class), service(OpenApiDocumentInvalidatorInterface::class)]);
+            ->args([service(LifecycleTransaction::class), service(DraftPublication::class)]);
         $services->set(PublishedSchemaVersionGuard::class)
             ->tag('doctrine.orm.entity_listener', ['event' => 'preUpdate', 'entity' => SchemaVersion::class, 'method' => 'preUpdate']);
+        $services->set(SchemaVersionDeletionGuard::class)
+            // Late, so that deletions other listeners add are seen as well.
+            ->tag('doctrine.event_listener', ['event' => 'onFlush', 'priority' => -1000]);
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
             ->args([service('.inner'), service(PublishedSchemaVersions::class)]);

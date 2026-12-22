@@ -12,28 +12,33 @@ use Doctrine\ORM\Event\PreUpdateEventArgs;
 
 /**
  * Entity listener (`preUpdate` of {@see SchemaVersion}) that refuses every
- * flush changing the `schema` or the `status` of a version that is
- * published already: a published version is immutable, whoever writes it.
- * Publishing a draft (status draft to published) passes.
+ * flush changing the schema, the status, the number or the collection of a
+ * version that is published already: a published version is immutable,
+ * whoever writes it. Publishing a draft (status draft to published) passes.
+ *
+ * Published means what the database says: the listener runs inside the
+ * transaction of the flush, locks the row and rereads its status, so an
+ * object loaded before another process published the version is refused as
+ * well.
  *
  * It is registered by the bundle through the container tag
  * `doctrine.orm.entity_listener`, not through the mapping. It guards
  * writes through the entity manager only; DQL `UPDATE` statements and SQL
  * bypass it. The exception aborts the flush, which rolls the transaction
- * back.
+ * back. Deletions are the matter of {@see SchemaVersionDeletionGuard}.
  */
 final class PublishedSchemaVersionGuard
 {
+    private const array FIXED_FIELDS = ['schema', 'status', 'version', 'collection'];
+
     public function preUpdate(SchemaVersion $version, PreUpdateEventArgs $args): void
     {
-        // The change set may hold the enum or its backing value.
-        $status = $args->hasChangedField('status') ? $args->getOldValue('status') : $version->getStatus();
-        if (SchemaVersionStatus::Published !== $status && SchemaVersionStatus::Published->value !== $status) {
+        if ([] === array_intersect(self::FIXED_FIELDS, array_keys($args->getEntityChangeSet()))) {
             return;
         }
 
-        if ($args->hasChangedField('schema') || $args->hasChangedField('status')) {
-            throw new PublishedSchemaVersionChangedException(\sprintf('Schema version %d is published; its schema and status cannot be changed.', $version->getVersion()));
+        if (SchemaVersionStatus::Published === StoredSchemaVersionStatus::lock($args->getObjectManager(), $version)) {
+            throw new PublishedSchemaVersionChangedException(\sprintf('Schema version %d is published; it cannot be changed.', $version->getVersion()));
         }
     }
 }

@@ -6,6 +6,9 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Publish;
 
+use Dmstr\Collections\Lifecycle\InvalidLifecycleInputException;
+use Dmstr\Collections\Lifecycle\LifecycleRefusedException;
+
 /**
  * A schema version was not published. Nothing was written and the cached
  * API documentation was left alone.
@@ -47,9 +50,10 @@ final class PublishRefusedException extends \RuntimeException
         return new self(\sprintf('Schema version %d was changed or published meanwhile; reload it and publish again.', $version));
     }
 
-    public static function notCompilable(int $version, \Throwable $previous): self
+    /** The version or its schema is refused by the logic shared with {@see \Dmstr\Collections\Lifecycle\CollectionLifecycle}. */
+    public static function fromLifecycle(LifecycleRefusedException $refusal): self
     {
-        return new self(\sprintf('The schema of version %d cannot be compiled.', $version), null, $previous);
+        return new self($refusal->getMessage(), $refusal instanceof InvalidLifecycleInputException ? $refusal->getPointer() : null, $refusal);
     }
 
     public static function tooLarge(int $maxBytes): self

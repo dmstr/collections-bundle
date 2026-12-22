@@ -11,6 +11,8 @@ use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Lifecycle\CollectionLifecycle;
+use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\Migrations\DependencyFactory;
@@ -64,6 +66,13 @@ final class KernelBootTest extends KernelTestCase
     {
         // Private like every service of the bundle, so the container only knows its id.
         self::assertArrayHasKey(SchemaChecker::class, self::bootKernel()->getContainer()->getRemovedIds());
+    }
+
+    public function testRegistersTheLifecycleServices(): void
+    {
+        $removed = self::bootKernel()->getContainer()->getRemovedIds();
+        self::assertArrayHasKey(CollectionLifecycle::class, $removed);
+        self::assertArrayHasKey(SchemaVersionPublisher::class, $removed);
     }
 
     public function testPrependsTheOrmMapping(): void
