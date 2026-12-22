@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Tests\Unit\Schema;
 
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Schema\InvalidSchemaException;
 use Dmstr\Collections\Schema\MetaSchema;
@@ -128,6 +130,45 @@ final class SchemaCheckerTest extends TestCase
         self::assertSame(serialize(self::object($json)), serialize($schema));
     }
 
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function hiddenResources(): iterable
+    {
+        foreach ([ContentCollection::SHORT_NAME, SchemaVersion::SHORT_NAME] as $resource) {
+            $field = self::referenceField($resource);
+            yield $resource.' at the root' => [$resource, $field, ''];
+            yield $resource.' in properties' => [$resource, '{"properties":{"title":{},"a":'.$field.'}}', '/properties/a'];
+            yield $resource.' in items' => [$resource, '{"items":'.$field.'}', '/items'];
+            yield $resource.' nested' => [$resource, '{"properties":{"list":{"items":{"properties":{"0":'.$field.'}}}}}', '/properties/list/items/properties/0'];
+            yield $resource.' below escaped names' => [$resource, '{"properties":{"a/b~c":{"items":'.$field.'}}}', '/properties/a~1b~0c/items'];
+            yield $resource.' below names like keywords' => [$resource, '{"properties":{"items":{"properties":{"properties":'.$field.'}}}}', '/properties/items/properties/properties'];
+            yield $resource.' after another resource' => [$resource, '{"properties":{"a":'.self::referenceField('User').',"b":'.$field.'}}', '/properties/b'];
+            yield $resource.' before a later step' => [$resource, '{"$schema":"x","type":"nope","properties":{"a":'.$field.'}}', '/properties/a'];
+        }
+    }
+
+    #[DataProvider('hiddenResources')]
+    public function testRefusesReferencesToCollectionsAndSchemaVersions(string $resource, string $json, string $pointer): void
+    {
+        try {
+            (new SchemaChecker())->check(self::object($json));
+            self::fail('Not refused: '.$json);
+        } catch (InvalidSchemaException $e) {
+            self::assertSame($pointer, $e->getPointer());
+            self::assertSame('The reference field at "'.$pointer.'" names the resource "'.$resource.'", which cannot be referenced.', $e->getMessage());
+        }
+    }
+
+    public function testEarlierRulesWinOverTheReferencedResource(): void
+    {
+        $field = self::referenceField(ContentCollection::SHORT_NAME);
+
+        self::assertRefused(self::object('{"properties":{"a":'.$field.',"b":{"$id":"x"}}}'), '/properties/b/$id');
+        self::assertRefused(self::object('{"properties":{"a":'.$field.',"b":{"format":"iri-reference"}}}'), '/properties/b');
+        self::assertRefused(self::object('{"properties":{"a":true},"not":'.$field.'}'), '/not');
+    }
+
     public function testAcceptsPhpArrays(): void
     {
         (new SchemaChecker())->check([]);
@@ -225,6 +266,11 @@ final class SchemaCheckerTest extends TestCase
             return;
         }
         self::fail('Not refused: '.json_encode($schema));
+    }
+
+    private static function referenceField(string $resource): string
+    {
+        return '{"type":"string","format":"iri-reference","x-resource":"'.$resource.'"}';
     }
 
     /** $schema below $levels times `not`. */

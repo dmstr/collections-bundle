@@ -6,8 +6,11 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Schema;
 
+use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
+use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Opis\JsonSchema\Exceptions\InvalidKeywordException;
 use Opis\JsonSchema\Exceptions\SchemaException;
 use Opis\JsonSchema\Info\SchemaInfo;
@@ -25,16 +28,19 @@ use Opis\JsonSchema\ValidationContext;
  *  1. the root is an object;
  *  2. {@see PublishableSchemaRules}: size, depth, refused keywords, only
  *     internal references that resolve, well-formed reference fields;
- *  3. `$schema` stands at the root only and names draft 2020-12. opis takes
+ *  3. no reference field names a collection or a schema version as its
+ *     resource: references are not checked for permissions, so the answer
+ *     would tell whether an unpublished collection or a draft exists;
+ *  4. `$schema` stands at the root only and names draft 2020-12. opis takes
  *     any other value without complaint, and switches the dialect for some;
- *  4. every `$ref` points to a place where a schema stands. A reference to,
+ *  5. every `$ref` points to a place where a schema stands. A reference to,
  *     say, `#/const` would apply a value that no later step looks at;
- *  5. no reference cycle that stays at one place of the data
+ *  6. no reference cycle that stays at one place of the data
  *     ({@see SchemaPositions::findReferenceCycle()}), before opis sees the
  *     schema, because it would not survive one;
- *  6. the official meta-schema ({@see MetaSchema}), which reports errors at
+ *  7. the official meta-schema ({@see MetaSchema}), which reports errors at
  *     any depth;
- *  7. opis compiles every subschema. It is stricter than the meta-schema in
+ *  8. opis compiles every subschema. It is stricter than the meta-schema in
  *     a few places (`minLength: 1.0`, `enum: []`) and compiles subschemas
  *     lazily, so without this step such a schema fails at the first item.
  *
@@ -73,6 +79,7 @@ final class SchemaChecker
     {
         $copy = self::copy($schema);
         self::checkRules($copy);
+        self::checkReferencedResources($copy);
 
         $positions = new SchemaPositions($copy);
         self::checkDialect($positions);
@@ -111,6 +118,22 @@ final class SchemaChecker
             PublishableSchemaRules::assertPublishable($schema);
         } catch (PublishRefusedException $e) {
             throw new InvalidSchemaException($e->getMessage(), $e->getPointer(), $e);
+        }
+    }
+
+    /** Only for a schema that passed {@see self::checkRules()}, so every reference field is well-formed. */
+    private static function checkReferencedResources(\stdClass $schema): void
+    {
+        foreach ((new ReferenceSchemaWalker())->scan(SchemaJson::decodeArray(SchemaJson::encode($schema)))->fields as $field) {
+            if (!\in_array($field->resource, [ContentCollection::SHORT_NAME, SchemaVersion::SHORT_NAME], true)) {
+                continue;
+            }
+            $pointer = implode('', array_map(
+                static fn (?string $segment): string => SchemaPointer::fromSegments(null === $segment ? ['items'] : ['properties', $segment]),
+                $field->segments,
+            ));
+
+            throw new InvalidSchemaException(\sprintf('The reference field at "%s" names the resource "%s", which cannot be referenced.', $pointer, $field->resource), $pointer);
         }
     }
 
