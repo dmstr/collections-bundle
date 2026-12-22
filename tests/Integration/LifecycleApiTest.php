@@ -101,7 +101,11 @@ final class LifecycleApiTest extends WebTestCase
 
     private function summary(): string
     {
-        $this->client->request('GET', '/api/docs.jsonopenapi', [], [], ['HTTP_ACCEPT' => 'application/vnd.openapi+json']);
+        $this->client->request('GET', '/api/docs.jsonopenapi', [], [], [
+            'HTTP_ACCEPT' => 'application/vnd.openapi+json',
+            'HTTP_X_TEST_USER' => 'alice',
+            'HTTP_X_TEST_PERMISSIONS' => CollectionsPermissions::ITEM_READ,
+        ]);
         self::assertResponseStatusCodeSame(200);
         $document = json_decode((string) $this->client->getResponse()->getContent(), true);
         self::assertIsArray($document);

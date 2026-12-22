@@ -72,10 +72,10 @@ use Dmstr\Collections\Schema\SchemaKeywords;
  *
  * The concrete paths map to no API Platform operation, so the security
  * filter of that bundle decides them by the firewall's `access_control`
- * alone, not by `collections:item_read`/`collections:item_write`: every
- * caller who passes the firewall sees them (and the collection names and
- * schemas) in the documentation. Access to the data itself is unchanged;
- * the generic operations check their permissions.
+ * alone. Who sees them is decided by {@see CollectionVisibilityOpenApiFactory},
+ * outside the cache and on every request. For it, every concrete operation
+ * carries the slug of its collection ({@see CollectionMarker}); a new kind
+ * of concrete operation needs that note too, or every caller sees it.
  */
 final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
 {
@@ -176,6 +176,10 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
                 $refs[$ref] = self::SCHEMA_REF_PREFIX.$component.'.'.$name;
             }
         }
+        if ([] === $refs) {
+            // Nothing refers to it, and what is not reachable from an operation is never hidden from a caller.
+            unset($schemas[$dataName]);
+        }
 
         $collectionName = $version->getCollection()->getName();
         $pathItems = [];
@@ -186,6 +190,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
                 ->withOperationId('collections_'.$name.'_item_'.$entry['suffix'])
                 ->withSummary($summary)
                 ->withDescription($summary.\sprintf(' New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`).', $version->getVersion()));
+            $operation = CollectionMarker::mark($operation, $slug);
 
             $pathItem = $pathItems[$path] ?? new PathItem();
             $pathItems[$path] = 'post' === $entry['method'] ? $pathItem->withPost($operation) : $pathItem->withGet($operation);

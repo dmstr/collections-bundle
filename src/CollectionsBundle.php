@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections;
 
+use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
@@ -17,6 +18,7 @@ use Dmstr\Collections\Lifecycle\DraftPublication;
 use Dmstr\Collections\Lifecycle\LifecycleTransaction;
 use Dmstr\Collections\Lifecycle\StoredVersions;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
+use Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory;
 use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Reference\ReferenceChecker;
@@ -45,6 +47,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 
+use function Symfony\Component\DependencyInjection\Loader\Configurator\inline_service;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
@@ -82,7 +85,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    object, the guards that keep published versions immutable
  *    ({@see PublishedSchemaVersionGuard}, {@see SchemaVersionDeletionGuard})
  *    and the concrete item paths per published collection in the OpenAPI document
- *    ({@see CollectionItemsOpenApiFactory}).
+ *    ({@see CollectionItemsOpenApiFactory}), which only callers see who may
+ *    use them ({@see CollectionVisibilityOpenApiFactory}).
  */
 final class CollectionsBundle extends AbstractBundle
 {
@@ -214,6 +218,16 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
             ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
+        $services->set(CollectionVisibilityOpenApiFactory::class)
+            ->decorate('api_platform.openapi.factory', null, CollectionVisibilityOpenApiFactory::DECORATION_PRIORITY)
+            ->args([
+                service('.inner'),
+                service('doctrine'),
+                service(CollectionAccess::class),
+                // Its own, because the utils-bundle registers the filter only while its discovery filter is on.
+                inline_service(OpenApiDocumentFilter::class),
+                service('request_stack'),
+            ]);
         $services->set(NumberedNamesOpenApiNormalizer::class)
             ->decorate('api_platform.openapi.normalizer')
             ->args([service('.inner')]);

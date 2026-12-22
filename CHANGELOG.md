@@ -6,6 +6,10 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING** The OpenAPI document shows the concrete paths and schemas of a collection only to callers who may use them: `GET` to those who may read the items of the collection, `POST` to those who may write them. Until now every caller of the documentation saw them, anonymous ones included. A client that generates code from the document has to fetch it with a login that holds `collections:item_read` and `collections:item_write`, and the permissions the collection names. A document exported on the command line (`api:openapi:export`) still contains everything. Every request of the document now reads the database, also when the document is cached, so the migrations must have run before.
+
 ## [0.3.0] - 2026-12-22
 
 The lifecycle of collections and their schemas over REST and as a service, a complete check of every schema, and a storage that keeps schemas as written. Run the migrations after updating, and map `collections:schema_write` and `collections:schema_publish` to roles.

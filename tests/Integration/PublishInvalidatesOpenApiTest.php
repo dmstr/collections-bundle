@@ -302,17 +302,19 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
     }
 
     /**
-     * The concrete paths carry no permission the documentation filter
-     * could check: an anonymous caller sees them, the generic ones not.
+     * The concrete paths follow the permissions of the generic ones; more in
+     * {@see CollectionOpenApiVisibilityTest}.
      */
-    public function testConcretePathsAreVisibleToEveryCallerOfTheDocumentation(): void
+    public function testConcretePathsAreVisibleOnlyToCallersWhoMayUseThem(): void
     {
         [, $v1] = $this->collection('products', self::SCHEMA_V1);
         $this->publisher()->publish($this->stored($v1));
 
-        $document = $this->document(null);
+        self::assertArrayHasKey(self::LIST_PATH, $this->document()['paths']);
 
-        self::assertArrayHasKey(self::LIST_PATH, $document['paths']);
+        $document = $this->document(null);
+        self::assertArrayNotHasKey(self::LIST_PATH, $document['paths']);
+        self::assertArrayNotHasKey(self::ITEM_PATH, $document['paths']);
         self::assertArrayNotHasKey('/api/collections/{slug}/items', $document['paths']);
     }
 
