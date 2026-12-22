@@ -47,6 +47,19 @@ trait StoredCollections
         $this->entityManager()->refresh($collection);
     }
 
+    /** Stores an item with an id of the test's choice on the version $version of the collection $slug. */
+    private function insertItem(string $slug, string $id, int $version = 1, string $data = '{}'): void
+    {
+        $inserted = TestDatabase::connection($this->client->getKernel())->executeStatement(
+            "INSERT INTO collections_item (id, collection_id, schema_version_id, data, created_at, updated_at)
+            SELECT CAST(:id AS uuid), c.id, v.id, CAST(:data AS jsonb), '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00'
+            FROM collections_collection c JOIN collections_schema_version v ON v.collection_id = c.id
+            WHERE c.slug = :slug AND v.version = :version",
+            ['id' => $id, 'data' => $data, 'slug' => $slug, 'version' => $version],
+        );
+        self::assertSame(1, $inserted);
+    }
+
     /** The token of the stored draft of $slug, as the API gives it to a caller who may read and write. */
     private function draftToken(string $slug): string
     {

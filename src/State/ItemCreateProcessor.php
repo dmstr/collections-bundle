@@ -40,6 +40,7 @@ final class ItemCreateProcessor implements ProcessorInterface
 
     public function __construct(
         private readonly ItemWriter $writer,
+        private readonly ItemStatusLoader $statusLoader,
     ) {
     }
 
@@ -57,6 +58,9 @@ final class ItemCreateProcessor implements ProcessorInterface
         }
         $itemData = ItemBody::data($request);
 
-        return ItemRefusal::translate(fn (): Item => $this->writer->create($collection, $itemData));
+        $item = ItemRefusal::translate(fn (): Item => $this->writer->create($collection, $itemData));
+        $this->statusLoader->load([$item]);
+
+        return $item;
     }
 }

@@ -37,8 +37,11 @@ use Dmstr\Collections\Security\RegisteredPermissionsPass;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
+use Dmstr\Collections\State\ItemChangeProcessor;
 use Dmstr\Collections\State\ItemCreateProcessor;
+use Dmstr\Collections\State\ItemIdUriVariableTransformer;
 use Dmstr\Collections\State\ItemProvider;
+use Dmstr\Collections\State\ItemStatusLoader;
 use Dmstr\Collections\State\PaginatedQuery;
 use Dmstr\Collections\State\SchemaVersionProcessor;
 use Dmstr\Collections\State\SchemaVersionProvider;
@@ -68,7 +71,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    rule is in {@see CollectionAccess}, and {@see RegisteredPermissionsPass}
  *    collects the permissions the host knows;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
- *    provider and processor, the query {@see PublishedSchemaVersions}, the
+ *    provider and processors, the query {@see PublishedSchemaVersions}, the
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
@@ -168,11 +171,19 @@ final class CollectionsBundle extends AbstractBundle
             ->args([service('api_platform.pagination')]);
 
         // API Platform state of the resource Item.
+        $services->set(ItemIdUriVariableTransformer::class)
+            // Before API Platform's own transformer of UUIDs (0).
+            ->tag('api_platform.uri_variables.transformer', ['priority' => 100]);
+        $services->set(ItemStatusLoader::class)
+            ->args([service(PublishedSchemaVersions::class)]);
         $services->set(ItemProvider::class)
-            ->args([service('doctrine'), service(VisibleCollections::class), service(PaginatedQuery::class)])
+            ->args([service('doctrine'), service(VisibleCollections::class), service(PaginatedQuery::class), service(ItemStatusLoader::class)])
             ->tag('api_platform.state_provider');
         $services->set(ItemCreateProcessor::class)
-            ->args([service(ItemWriter::class)])
+            ->args([service(ItemWriter::class), service(ItemStatusLoader::class)])
+            ->tag('api_platform.state_processor');
+        $services->set(ItemChangeProcessor::class)
+            ->args([service(ItemWriter::class), service(ItemStatusLoader::class)])
             ->tag('api_platform.state_processor');
 
         // The lifecycle of collections and their schemas.

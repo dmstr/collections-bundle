@@ -60,8 +60,8 @@ final class CollectionOpenApiVisibilityTest extends WebTestCase
 
     /** The operations of one collection. */
     private const array READING = ['GET items', 'GET items/{id}'];
-    private const array WRITING = ['POST items'];
-    private const array ALL = ['GET items', 'GET items/{id}', 'POST items'];
+    private const array WRITING = ['DELETE items/{id}', 'POST items', 'PUT items/{id}'];
+    private const array ALL = ['DELETE items/{id}', 'GET items', 'GET items/{id}', 'POST items', 'PUT items/{id}'];
 
     protected function setUp(): void
     {

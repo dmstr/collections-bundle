@@ -106,13 +106,13 @@ final class VisibleCollectionsTest extends KernelTestCase
         $collection = $this->collection('products', SchemaVersionStatus::Published);
         $visible = $this->visible($this->access(CollectionsPermissions::ITEM_WRITE));
         $connection = TestDatabase::connection(self::$kernel);
-        self::assertSame($collection, $visible->findForNewItem('products'));
+        self::assertSame($collection, $visible->findForItemWrite('products'));
 
         $connection->update('collections_collection', ['write_permission' => TestKernel::HOST_RECIPES_WRITE], ['slug' => 'products']);
         self::assertNull($collection->getWritePermission());
         self::assertSame($collection, $visible->findForItems('products'));
         try {
-            $visible->findForNewItem('products');
+            $visible->findForItemWrite('products');
             self::fail('The outdated entity decided.');
         } catch (AccessDeniedException) {
         }
@@ -121,7 +121,7 @@ final class VisibleCollectionsTest extends KernelTestCase
         self::assertNull($collection->getReadPermission());
         self::assertNull($visible->find('products'));
         self::assertNull($visible->findForItems('products'));
-        self::assertNull($visible->findForNewItem('products'));
+        self::assertNull($visible->findForItemWrite('products'));
         self::assertNull($visible->findVersion($collection, 1));
         self::assertSame([], $visible->versionsQuery($collection)->getQuery()->getResult());
     }

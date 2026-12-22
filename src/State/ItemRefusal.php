@@ -7,13 +7,16 @@ declare(strict_types=1);
 namespace Dmstr\Collections\State;
 
 use ApiPlatform\Validator\Exception\ValidationException;
+use Dmstr\Collections\Item\AmbiguousItemIdException;
+use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Component\Validator\ConstraintViolation;
 use Symfony\Component\Validator\ConstraintViolationList;
 
 /**
- * The one translation of a refused write of an item to HTTP, the counterpart
+ * The one translation of what the item services refuse to HTTP, the counterpart
  * of {@see HttpRefusal} for collections and schema versions. Exceptions that
  * are no refusal pass through and end as 500.
  */
@@ -24,10 +27,13 @@ final class ItemRefusal
     }
 
     /**
-     * Runs $write and translates its refusal, always to 422: data that does
-     * not match has one violation per mismatch, its `propertyPath` the path
-     * inside the data ({@see \Dmstr\Collections\Validation\ItemDataViolation});
-     * an item that cannot be validated at all has a plain message.
+     * Runs $write and translates its refusal:
+     *  - an id without an item is 404 with the text of every other 404;
+     *  - a shortened id that several items start with is 409;
+     *  - data that does not match is 422 with one violation per mismatch, its
+     *    `propertyPath` the path inside the data
+     *    ({@see \Dmstr\Collections\Validation\ItemDataViolation});
+     *  - an item that cannot be validated at all is 422 with a plain message.
      *
      * The violations are added one by one and not through
      * {@see HttpRefusal::invalid()}, which keeps one message per path: a
@@ -43,6 +49,10 @@ final class ItemRefusal
     {
         try {
             return $write();
+        } catch (ItemNotFoundException) {
+            throw HttpRefusal::notFound();
+        } catch (AmbiguousItemIdException $e) {
+            throw new ConflictHttpException($e->getMessage());
         } catch (ItemWriteRefusedException $e) {
             if (!$e->hasViolations()) {
                 throw new UnprocessableEntityHttpException($e->getMessage());

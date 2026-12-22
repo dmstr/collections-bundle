@@ -7,10 +7,14 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Unit\State;
 
 use ApiPlatform\Validator\Exception\ValidationException;
+use Dmstr\Collections\Item\AmbiguousItemIdException;
+use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Dmstr\Collections\State\ItemRefusal;
 use Dmstr\Collections\Validation\ItemDataViolation;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 final class ItemRefusalTest extends TestCase
@@ -42,6 +46,21 @@ final class ItemRefusalTest extends TestCase
         $refusal = ItemWriteRefusedException::noPublishedSchemaVersion();
 
         $this->expectExceptionObject(new UnprocessableEntityHttpException($refusal->getMessage()));
+        ItemRefusal::translate(static fn () => throw $refusal);
+    }
+
+    /** The text is that of every other 404. */
+    public function testMissingItemIsNotFound(): void
+    {
+        $this->expectExceptionObject(new NotFoundHttpException('Not Found'));
+        ItemRefusal::translate(static fn () => throw new ItemNotFoundException());
+    }
+
+    public function testAmbiguousIdIsAConflict(): void
+    {
+        $refusal = new AmbiguousItemIdException();
+
+        $this->expectExceptionObject(new ConflictHttpException($refusal->getMessage()));
         ItemRefusal::translate(static fn () => throw $refusal);
     }
 

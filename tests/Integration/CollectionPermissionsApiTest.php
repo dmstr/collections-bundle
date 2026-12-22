@@ -45,6 +45,10 @@ final class CollectionPermissionsApiTest extends WebTestCase
     private const string PATCH_TYPE = 'application/merge-patch+json';
     private const string UNKNOWN_ID = '0194c0de-0000-7000-8000-000000000000';
 
+    /** Two items that start the same, and what a request may name instead of an id: one of them, both, nothing. */
+    private const array TWINS = ['019b4a7c-3f2e-7d15-8a6b-c0d1e2f3a4b5', '019b4a7c-3f2e-7d15-9a6b-c0d1e2f3a4b5'];
+    private const array IDS = ['{id}', self::UNKNOWN_ID, '019b4a7c-3f2e-7d15-8', '019b4a7c', 'no-uuid'];
+
     protected function setUp(): void
     {
         $this->client = self::createClient();
@@ -136,6 +140,9 @@ final class CollectionPermissionsApiTest extends WebTestCase
     public function testUnreadableCollectionIsLikeAnUnknownOne(): void
     {
         $replace = $this->store(self::OWN_READ, self::OWN_WRITE);
+        foreach (self::TWINS as $id) {
+            $this->insertItem('products', $id);
+        }
         $before = $this->rows();
         $reader = self::READ.','.self::OWN_WRITE;
         $all = implode(',', [...CollectionsPermissions::ALL, self::OWN_WRITE]);
@@ -154,15 +161,22 @@ final class CollectionPermissionsApiTest extends WebTestCase
         foreach ([$reader, $all] as $permissions) {
             $requests[] = ['GET', '/items', $permissions];
             $requests[] = ['GET', '/items?page=2', $permissions];
-            $requests[] = ['GET', '/items/{id}', $permissions];
-            $requests[] = ['GET', '/items/'.self::UNKNOWN_ID, $permissions];
-            $requests[] = ['GET', '/items/no-uuid', $permissions];
+            foreach (self::IDS as $id) {
+                $requests[] = ['GET', '/items/'.$id, $permissions];
+            }
         }
         foreach ([self::ITEM_WRITE, self::ITEM_WRITE.','.self::OWN_WRITE, $all] as $permissions) {
             foreach (self::itemBodies() as $content) {
                 $requests[] = ['POST', '/items', $permissions, $content];
             }
             $requests[] = ['POST', '/items', $permissions, '{"data": {}}', 'text/plain'];
+            foreach (self::IDS as $id) {
+                foreach (self::itemBodies() as $content) {
+                    $requests[] = ['PUT', '/items/'.$id, $permissions, $content];
+                }
+                $requests[] = ['PUT', '/items/'.$id, $permissions, '{"data": {}}', 'text/plain'];
+                $requests[] = ['DELETE', '/items/'.$id, $permissions];
+            }
         }
 
         foreach ($requests as $request) {
@@ -179,22 +193,36 @@ final class CollectionPermissionsApiTest extends WebTestCase
         self::assertSame($before, $this->rows());
     }
 
-    /** The answer is the one without `collections:item_write`, and comes before the body is looked at. */
+    /** The answer is the one without `collections:item_write`, and comes before the id and the body are looked at. */
     public function testReadableWithoutTheWritePermissionIsTheGeneralRefusal(): void
     {
-        foreach ([[null, ''], [self::OWN_READ, ','.self::OWN_READ]] as [$readPermission, $own]) {
-            $this->store($readPermission, self::OWN_WRITE);
+        foreach ([[null, self::OWN_WRITE, ''], [self::OWN_READ, self::OWN_WRITE, ','.self::OWN_READ], [null, 'gone:write', ',gone:write']] as [$readPermission, $writePermission, $own]) {
+            $replace = $this->store($readPermission, $writePermission);
+            foreach (self::TWINS as $id) {
+                $this->insertItem('products', $id);
+            }
             $before = $this->rows();
 
+            $requests = [];
             foreach (self::itemBodies() as $case => $content) {
-                $answers = [];
+                $requests['POST, '.$case] = ['POST', '', $content];
+                foreach (self::IDS as $id) {
+                    $requests['PUT '.$id.', '.$case] = ['PUT', '/'.strtr($id, $replace), $content];
+                }
+            }
+            foreach (self::IDS as $id) {
+                $requests['DELETE '.$id] = ['DELETE', '/'.strtr($id, $replace), null];
+            }
+
+            $answers = [];
+            foreach ($requests as $case => [$method, $path, $content]) {
                 foreach ([self::READ, self::ITEM_WRITE, self::READ.','.self::ITEM_WRITE, implode(',', CollectionsPermissions::ALL)] as $general) {
-                    $this->json('POST', '/api/collections/products/items', $general.$own, $content);
+                    $this->json($method, '/api/collections/products/items'.$path, $general.$own, $content);
                     self::assertResponseStatusCodeSame(403, $case);
                     $answers[] = $this->fingerprint('products');
                 }
-                self::assertCount(1, array_unique($answers, \SORT_REGULAR), $case);
             }
+            self::assertCount(1, array_unique($answers, \SORT_REGULAR));
             self::assertSame($before, $this->rows());
         }
     }
@@ -236,7 +264,7 @@ final class CollectionPermissionsApiTest extends WebTestCase
         $maintainer = implode(',', CollectionsPermissions::ALL);
         $uri = '/api/collections/products';
         $assertItemsAreClosed = function () use ($uri, $replace, $maintainer): void {
-            foreach ([['GET', '/items', null], ['GET', '/items/'.$replace['{id}'], null], ['POST', '/items', '{"data": {}}']] as [$method, $path, $content]) {
+            foreach ([['GET', '/items', null], ['GET', '/items/'.$replace['{id}'], null], ['POST', '/items', '{"data": {}}'], ['PUT', '/items/'.$replace['{id}'], '{"data": {}}'], ['DELETE', '/items/'.$replace['{id}'], null]] as [$method, $path, $content]) {
                 $this->json($method, $uri.$path, $maintainer, $content);
                 self::assertResponseStatusCodeSame(404);
             }
@@ -290,6 +318,8 @@ final class CollectionPermissionsApiTest extends WebTestCase
                 self::assertSame(200 === $get ? 1 : 0, $this->json('GET', '/api/collections', $permissions)['hydra:totalItems'], $case);
                 $this->json('POST', '/api/collections/products/items', $permissions, '{"data": {}}');
                 self::assertSame($post, $this->client->getResponse()->getStatusCode(), 'POST after '.$case);
+                $this->json('PUT', '/api/collections/products/items/'.$id, $permissions, '{"data": {}}');
+                self::assertSame(201 === $post ? 200 : $post, $this->client->getResponse()->getStatusCode(), 'PUT after '.$case);
             }
         }
     }
@@ -314,13 +344,18 @@ final class CollectionPermissionsApiTest extends WebTestCase
             $this->json('GET', '/api/collections/products'.$path, $permissions);
             self::assertResponseStatusCodeSame(404, $path);
         }
-        $this->json('POST', '/api/collections/products/items', $permissions, '{"data": {}}');
-        self::assertResponseStatusCodeSame(404);
+        $before = $this->rows()['collections_item'];
+        $assertNothingIsWritten = function (int $status) use ($id, $permissions, $before): void {
+            foreach ([['POST', ''], ['PUT', '/'.$id], ['DELETE', '/'.$id]] as [$method, $path]) {
+                $this->json($method, '/api/collections/products/items'.$path, $permissions, 'DELETE' === $method ? null : '{"data": {"title": "New"}}');
+                self::assertResponseStatusCodeSame($status, $method);
+            }
+            self::assertSame($before, $this->rows()['collections_item']);
+        };
+        $assertNothingIsWritten(404);
 
         $this->assign('products', null, $name);
-        $this->json('POST', '/api/collections/products/items', $permissions, '{"data": {}}');
-        self::assertResponseStatusCodeSame(403);
-        self::assertCount(1, $this->rows()['collections_item']);
+        $assertNothingIsWritten(403);
     }
 
     /** Within one process the entities stay loaded; the stored assignment counts all the same. */

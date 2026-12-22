@@ -8,11 +8,16 @@ namespace Dmstr\Collections\Entity;
 
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
+use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Link;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\Put;
+use ApiPlatform\OpenApi\Model\Operation as OpenApiOperation;
+use ApiPlatform\OpenApi\Model\Response;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\State\ItemChangeProcessor;
 use Dmstr\Collections\State\ItemCreateProcessor;
 use Dmstr\Collections\State\ItemProvider;
 use Doctrine\DBAL\Types\Types;
@@ -33,13 +38,23 @@ use Symfony\Component\Uid\Uuid;
  * The `security` of the operations checks only the permissions of the bundle;
  * those a collection names are left to the provider.
  *
- * The output is an envelope of exactly three fields besides `@id` and `@type`:
+ * The id may be shortened to its first 8 or more hexadecimal digits in the
+ * URI of a request, never in an IRI that is stored or sent as reference
+ * ({@see \Dmstr\Collections\Item\ItemIdPrefix}).
+ *
+ * The output is an envelope of exactly five fields besides `@id` and `@type`,
+ * all of them always present:
  *  - `id`: the UUID of the item;
  *  - `schemaVersion`: the number of the schema version the data belongs to
  *    (an integer, the version within the collection, not the version's UUID);
+ *  - `status`: `outdated` while a newer schema version is published,
+ *    otherwise `valid` ({@see ItemStatus});
+ *  - `statusReason`: why it is outdated, null when it is valid;
  *  - `data`: the content.
- * POST reads `{"data": {...}}` itself ({@see ItemCreateProcessor}) and stores
- * the item on the newest published schema version of the collection.
+ * POST and PUT read `{"data": {...}}` themselves ({@see ItemCreateProcessor},
+ * {@see ItemChangeProcessor}) and store the item on the newest published
+ * schema version of the collection. PUT replaces the whole content and never
+ * creates an item.
  */
 #[ApiResource(
     shortName: 'Item',
@@ -48,8 +63,9 @@ use Symfony\Component\Uid\Uuid;
             uriTemplate: '/collections/{slug}/items/{id}',
             uriVariables: [
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
-                'id' => new Link(fromClass: Item::class, identifiers: ['id']),
+                'id' => new Link(fromClass: Item::class, identifiers: ['id'], description: self::ID_DESCRIPTION),
             ],
+            openapi: new OpenApiOperation(responses: [409 => new Response(self::AMBIGUOUS_ID)]),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             name: self::OPERATION_GET,
         ),
@@ -66,14 +82,55 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: [
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
             ],
+            openapi: new OpenApiOperation(responses: [413 => new Response(self::TOO_LARGE)]),
             security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
             validate: false,
             deserialize: false,
             processor: ItemCreateProcessor::class,
             name: self::OPERATION_CREATE,
         ),
+        new Put(
+            uriTemplate: '/collections/{slug}/items/{id}',
+            uriVariables: [
+                'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
+                'id' => new Link(fromClass: Item::class, identifiers: ['id'], description: self::ID_DESCRIPTION),
+            ],
+            inputFormats: ['jsonld' => ['application/ld+json'], 'json' => ['application/json']],
+            openapi: new OpenApiOperation(
+                responses: [
+                    409 => new Response(self::AMBIGUOUS_ID),
+                    413 => new Response(self::TOO_LARGE),
+                    415 => new Response('The content type is missing or not supported.'),
+                ],
+                summary: 'Replaces the content of an item.',
+                description: 'The whole content is replaced and must match the newest published schema version of the collection, to which an outdated item is lifted. An item that does not exist is not created.',
+            ),
+            security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
+            validate: false,
+            deserialize: false,
+            processor: ItemChangeProcessor::class,
+            name: self::OPERATION_REPLACE,
+        ),
+        new Delete(
+            uriTemplate: '/collections/{slug}/items/{id}',
+            uriVariables: [
+                'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
+                'id' => new Link(fromClass: Item::class, identifiers: ['id'], description: self::ID_DESCRIPTION),
+            ],
+            openapi: new OpenApiOperation(
+                responses: [409 => new Response(self::AMBIGUOUS_ID)],
+                summary: 'Deletes an item.',
+                description: 'Items that refer to it are not changed.',
+            ),
+            security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
+            validate: false,
+            deserialize: false,
+            processor: ItemChangeProcessor::class,
+            name: self::OPERATION_DELETE,
+        ),
     ],
-    normalizationContext: ['groups' => [self::GROUP_READ]],
+    // `statusReason` is null for a valid item, not absent.
+    normalizationContext: ['groups' => [self::GROUP_READ], 'skip_null_values' => false],
     denormalizationContext: ['groups' => [self::GROUP_WRITE]],
     provider: ItemProvider::class,
 )]
@@ -93,12 +150,19 @@ class Item
     public const string OPERATION_GET = 'collections_item_get';
     public const string OPERATION_LIST = 'collections_item_list';
     public const string OPERATION_CREATE = 'collections_item_create';
+    public const string OPERATION_REPLACE = 'collections_item_replace';
+    public const string OPERATION_DELETE = 'collections_item_delete';
 
     /** Serialization group of the envelope ({@see self} docblock). */
     public const string GROUP_READ = 'collections:item:read';
 
-    /** Denormalization group; documents the request body `{"data": {...}}` of POST. */
+    /** Denormalization group; documents the request body `{"data": {...}}` of POST and PUT. */
     public const string GROUP_WRITE = 'collections:item:write';
+
+    /** Texts of the API documentation several operations share. */
+    private const string ID_DESCRIPTION = 'The UUID of the item, or its first 8 or more hexadecimal digits when no other item of the collection starts with them.';
+    private const string AMBIGUOUS_ID = 'The id is shortened, and several items of the collection start with it.';
+    private const string TOO_LARGE = 'The request body is larger than 64 KiB.';
 
     #[ORM\Id]
     #[ORM\Column(type: UuidType::NAME)]
@@ -201,6 +265,8 @@ class Item
     }
 
     /** Without a published version, and before {@see self::setCurrentVersion()}, an item is valid. */
+    #[ApiProperty(description: 'Whether the item is up to date: `outdated` while a newer schema version of the collection is published than the one its data belongs to.')]
+    #[Groups([self::GROUP_READ])]
     public function getStatus(): ItemStatus
     {
         return null === $this->currentVersion || $this->currentVersion === $this->schemaVersion->getVersion()
@@ -209,6 +275,8 @@ class Item
     }
 
     /** Why the item is outdated, null when it is valid; relies on {@see self::setCurrentVersion()} as the status does. */
+    #[ApiProperty(description: 'Why the item is outdated, null when it is valid.', writable: false)]
+    #[Groups([self::GROUP_READ])]
     public function getStatusReason(): ?string
     {
         return ItemStatus::Valid === $this->getStatus() ? null : $this->statusReason ?? self::DEFAULT_STATUS_REASON;

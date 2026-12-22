@@ -80,6 +80,9 @@ final class PermissionMatrixTest extends WebTestCase
         yield Item::OPERATION_LIST => ['GET', $items, null, self::READ, [404, 404, 200], [404, 200, 200]];
         yield Item::OPERATION_GET => ['GET', $items.'/{id}', null, self::READ, [404, 404, 200], [404, 200, 200]];
         yield Item::OPERATION_CREATE => ['POST', $items, '{"data": {}}', self::ITEM_WRITE, [404, 404, 201], [404, 422, 201]];
+        // Not the stored data, which would change nothing.
+        yield Item::OPERATION_REPLACE => ['PUT', $items.'/{id}', '{"data": {"title": "New"}}', self::ITEM_WRITE, [404, 404, 200], [404, 422, 200]];
+        yield Item::OPERATION_DELETE => ['DELETE', $items.'/{id}', null, self::ITEM_WRITE, [404, 404, 204], [404, 204, 204]];
     }
 
     /**

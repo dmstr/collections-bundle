@@ -13,6 +13,7 @@ use Dmstr\Collections\Entity\SchemaVersionStatus;
 use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
+use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Tests\Fixtures\Entity\Widget;
 use Dmstr\Collections\Tests\Kernel\CountingInvalidator;
 use Dmstr\Collections\Tests\Kernel\LifecycleServices;
@@ -98,6 +99,38 @@ final class ItemRaceTest extends KernelTestCase
             : $this->writer()->replace($this->collection, $id, $this->data('first'));
 
         $this->assertSecond($refusal);
+        $this->assertStored($stored, 1);
+    }
+
+    /** @return iterable<string, array{string, string, int, ?string}> first method, second method, status of the second answer, whose data is stored */
+    public static function requests(): iterable
+    {
+        yield 'PUT, then PUT' => ['PUT', 'PUT', 200, 'second'];
+        yield 'PUT, then DELETE' => ['PUT', 'DELETE', 204, null];
+        yield 'DELETE, then PUT' => ['DELETE', 'PUT', 404, null];
+        yield 'DELETE, then DELETE' => ['DELETE', 'DELETE', 404, null];
+    }
+
+    /** The same over HTTP, both callers: neither gets a server error. */
+    #[DataProvider('requests')]
+    public function testTheSecondRequestIsAnswered(string $first, string $second, int $status, ?string $stored): void
+    {
+        $arguments = fn (string $method, string $writer): array => [
+            $method,
+            ReferenceFixtures::iri($this->item),
+            CollectionsPermissions::ITEM_WRITE,
+            'PUT' === $method ? json_encode(['data' => $this->data($writer)], \JSON_THROW_ON_ERROR) : null,
+        ];
+        $this->beforeCommit(function () use ($arguments, $second): void {
+            $this->second = new SecondProcess(SecondProcess::REQUEST, $arguments($second, 'second'));
+            $this->second->waitUntilBlockedBy($this->connection());
+        });
+
+        $answer = (self::$kernel ?? self::bootKernel())->handle(SecondProcess::request(...$arguments($first, 'first')));
+
+        self::assertSame('PUT' === $first ? 200 : 204, $answer->getStatusCode());
+        self::assertNotNull($this->second, 'The second caller was not started.');
+        self::assertSame($status, $this->second->result()['status']);
         $this->assertStored($stored, 1);
     }
 
