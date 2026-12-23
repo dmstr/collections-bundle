@@ -14,13 +14,12 @@ use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\VisibleCollections;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
-use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * The one search for the items that refer to something about to be deleted,
- * items or an entity of the host. It looks up type and identifier in the
- * reference index, never the IRI, which depends on the router.
+ * Tells which items keep something from being deleted, items or an entity of
+ * the host: those that refer to it ({@see ReferenceSearch}), by any field or
+ * by certain ones.
  *
  * Call it after the rows to delete are locked ({@see RowLock::Delete}): only a
  * statement that starts later sees the reference of a saver the lock has
@@ -37,37 +36,16 @@ final class BlockerFinder
     ) {
     }
 
-    /** What refers to $item, apart from itself. */
-    public function forItem(EntityManagerInterface $entityManager, Item $item): ReferenceBlockers
-    {
-        $id = $item->getId()->toRfc4122();
-
-        return $this->forTargets($entityManager, new DeletionTargets(items: [$item->getCollection()->getId()->toRfc4122() => [$id]]), [$id]);
-    }
-
-    /**
-     * What refers to an entity that is no item.
-     *
-     * @param non-empty-list<string> $types the short names of its resource class
-     */
-    public function forEntity(EntityManagerInterface $entityManager, array $types, string $identifier): ReferenceBlockers
-    {
-        return $this->forTargets($entityManager, new DeletionTargets(entityTypes: $types, entityIdentifier: $identifier));
-    }
-
     /**
      * What refers to one or several of $targets. An item counts once, however
      * many of them it refers to.
      *
-     * @param list<string> $dying ids of the items whose references do not count, because they are deleted too
+     * @param list<string>                               $dying  ids of the items whose references do not count, because they are deleted too
+     * @param non-empty-array<string, list<string>>|null $fields the field paths that count, by the id of the schema version the item follows, null for all
      */
-    public function forTargets(EntityManagerInterface $entityManager, DeletionTargets $targets, array $dying = []): ReferenceBlockers
+    public function forTargets(EntityManagerInterface $entityManager, DeletionTargets $targets, array $dying = [], ?array $fields = null): ReferenceBlockers
     {
-        $references = static function (string $select) use ($entityManager, $targets, $dying): QueryBuilder {
-            $queryBuilder = $entityManager->createQueryBuilder()->select($select)->from(ItemReference::class, 'r');
-
-            return $queryBuilder->where(self::condition($queryBuilder, $targets, $dying));
-        };
+        $references = static fn (string $select): QueryBuilder => ReferenceSearch::query($entityManager, $select, $targets, $dying, $fields);
 
         $total = (int) $references('COUNT(DISTINCT IDENTITY(r.item))')->getQuery()->getSingleScalarResult();
         // The permission for reading items at all, which an operation checks otherwise.
@@ -82,7 +60,7 @@ final class BlockerFinder
             ->orderBy('i.id', 'ASC')
             ->setMaxResults(ReferenceBlockers::MAX_LISTED);
         // Not a join: an item may refer to the targets in several fields.
-        $visible->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.self::condition($visible, $targets, $dying).')');
+        $visible->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.ReferenceSearch::condition($visible, $targets, $dying, $fields).')');
         /** @var list<array{id: Uuid, slug: string}> $items */
         $items = $this->collections->restrictForItems($visible, 'c')->getQuery()->getArrayResult();
         if ([] === $items) {
@@ -112,39 +90,5 @@ final class BlockerFinder
         }
 
         return new ReferenceBlockers($blockers, $total);
-    }
-
-    /**
-     * The condition for the references (alias `r`) that count, the one place
-     * that decides it. Its parameters are set on $queryBuilder.
-     *
-     * @param list<string> $dying
-     */
-    private static function condition(QueryBuilder $queryBuilder, DeletionTargets $targets, array $dying): string
-    {
-        $alternatives = [];
-        if (null !== $targets->entityIdentifier) {
-            $alternatives[] = 'r.targetType IN (:entityTypes) AND r.targetIdentifier = :entityIdentifier AND r.targetCollectionId IS NULL';
-            $queryBuilder
-                ->setParameter('entityTypes', $targets->entityTypes)
-                ->setParameter('entityIdentifier', $targets->entityIdentifier);
-        }
-        $number = 0;
-        foreach ($targets->items as $collectionId => $ids) {
-            $alternatives[] = 'r.targetType = :itemType AND r.targetIdentifier IN (:targetItems'.$number.') AND r.targetCollectionId = :targetCollection'.$number;
-            $queryBuilder
-                ->setParameter('itemType', ReferenceSchemaWalker::ITEM_RESOURCE)
-                ->setParameter('targetItems'.$number, $ids)
-                ->setParameter('targetCollection'.$number, Uuid::fromString($collectionId), UuidType::NAME);
-            ++$number;
-        }
-
-        $condition = '(('.implode(') OR (', $alternatives).'))';
-        if ([] !== $dying) {
-            $condition .= ' AND r.item NOT IN (:dying)';
-            $queryBuilder->setParameter('dying', $dying);
-        }
-
-        return $condition;
     }
 }

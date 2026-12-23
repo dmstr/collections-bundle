@@ -15,6 +15,7 @@ use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
+use Dmstr\Collections\Reference\CollectionReferenceGuard;
 use Dmstr\Collections\Tests\Kernel\CountingInvalidator;
 use Dmstr\Collections\Tests\Kernel\LifecycleServices;
 use Dmstr\Collections\Tests\Kernel\SecondProcess;
@@ -68,6 +69,29 @@ $lockTwice = static function (string $first, string $second) use ($entityManager
     $connection->rollBack();
 };
 
+// Deletes an entity of the host as its own code would, with the guard. The
+// exception leaves the transaction to the host, which rolls it back.
+$deleteEntity = static function (string $class, int|string $id) use ($kernel, $entityManager): void {
+    $guard = $kernel->getContainer()->get('test.service_container')->get(CollectionReferenceGuard::class);
+    assert($guard instanceof CollectionReferenceGuard);
+    $entity = $entityManager->find($class, $id) ?? throw new LogicException('There is no such entity.');
+    $connection = $entityManager->getConnection();
+    $connection->beginTransaction();
+    try {
+        $result = $guard->apply($entity);
+        if ($result->isRefused()) {
+            throw $result->toHttpException();
+        }
+        $entityManager->remove($entity);
+        $entityManager->flush();
+        $connection->commit();
+    } catch (Throwable $e) {
+        $connection->rollBack();
+
+        throw $e;
+    }
+};
+
 $error = $answer = null;
 try {
     match ($call->operation) {
@@ -80,6 +104,7 @@ try {
         'replaceItem' => $writer()->replace($collection($call->arguments[0]), $call->arguments[1], $call->arguments[2]),
         'updateItem' => $writer()->update($item($call->arguments[0]), $call->arguments[1]),
         'deleteItem' => $writer()->delete($collection($call->arguments[0]), $call->arguments[1]),
+        'deleteEntity' => $deleteEntity(...$call->arguments),
         SecondProcess::LOCK_TWICE => $lockTwice(...$call->arguments),
         SecondProcess::REQUEST => $answer = $kernel->handle(SecondProcess::request(...$call->arguments)),
         default => LifecycleServices::lifecycle($registry, $invalidator)->{$call->operation}(...$call->arguments),

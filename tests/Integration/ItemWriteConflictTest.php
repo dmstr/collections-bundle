@@ -31,9 +31,10 @@ use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
  * the writer.
  *
  * A saver locks its item, then the targets by their table, so the gadget
- * before the widget. A deleter locks only its item and then reads the
- * references. No other writer of this bundle can stop it there, so the test
- * locks the whole table, as a change of its structure would.
+ * before the widget. A deleter locks its item and then reads the references.
+ * Nothing refers to the item here, so the test stops it by a lock on the whole
+ * table, as a change of its structure would. Deletions that lock other items
+ * are in {@see DeleteRuleRaceTest}.
  */
 #[Group('database')]
 final class ItemWriteConflictTest extends KernelTestCase

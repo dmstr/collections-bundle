@@ -7,7 +7,9 @@ declare(strict_types=1);
 namespace Dmstr\Collections\State;
 
 use ApiPlatform\Validator\Exception\ValidationException;
+use Dmstr\Collections\ApiResource\DeletionLimitExceededException;
 use Dmstr\Collections\Item\AmbiguousItemIdException;
+use Dmstr\Collections\Item\ItemDeletionLimitException;
 use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemReferencedException;
 use Dmstr\Collections\Item\ItemWriteConflictException;
@@ -32,8 +34,10 @@ final class ItemRefusal
      * Runs $write and translates its refusal:
      *  - an id without an item is 404 with the text of every other 404;
      *  - a shortened id that several items start with is 409;
-     *  - an item that others refer to is 409 with those the caller may read
-     *    ({@see \Dmstr\Collections\ApiResource\DeletionBlockedException});
+     *  - an item whose deletion others refuse is 409 with those the caller
+     *    may read ({@see \Dmstr\Collections\ApiResource\DeletionBlockedException});
+     *  - one whose deletion would delete or change too many others is 409 with
+     *    the limit ({@see DeletionLimitExceededException});
      *  - a write the database ended because of another one is 409 with a text
      *    that says it can be repeated. The exception of the database is left
      *    out, its message contains SQL;
@@ -62,6 +66,8 @@ final class ItemRefusal
             throw new ConflictHttpException($e->getMessage());
         } catch (ItemReferencedException $e) {
             throw $e->blockers->toHttpException();
+        } catch (ItemDeletionLimitException) {
+            throw new DeletionLimitExceededException();
         } catch (ItemWriteConflictException) {
             throw new ConflictHttpException('The request collided with a simultaneous one. Nothing was changed, and it can be repeated.');
         } catch (ItemWriteRefusedException $e) {

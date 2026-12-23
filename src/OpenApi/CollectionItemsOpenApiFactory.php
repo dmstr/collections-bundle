@@ -125,7 +125,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
         'delete' => Item::DELETE_DESCRIPTION.' '.self::DETAILS_CONFLICT,
     ];
 
-    private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`).';
+    private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`). So is an item that no longer matches its own version, because a deletion removed a reference; `statusCause` tells the two apart.';
 
     private const string DETAILS_CONFLICT = 'When the request collides with a simultaneous one, nothing is changed, the answer is 409, and the request can be repeated.';
 

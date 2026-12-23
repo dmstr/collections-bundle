@@ -18,6 +18,7 @@ use ApiPlatform\OpenApi\Model\Operation as OpenApiOperation;
 use ApiPlatform\OpenApi\Model\Parameter;
 use ApiPlatform\OpenApi\Model\Response;
 use Dmstr\Collections\Filter\ReservedParameterNames;
+use Dmstr\Collections\Reference\DeletionResult;
 use Dmstr\Collections\Reference\ReferenceForm;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemChangeProcessor;
@@ -114,7 +115,7 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: [
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
             ],
-            openapi: new OpenApiOperation(responses: [413 => new Response(self::TOO_LARGE)]),
+            openapi: new OpenApiOperation(responses: [409 => new Response(self::COLLISION), 413 => new Response(self::TOO_LARGE)]),
             security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
             validate: false,
             deserialize: false,
@@ -204,7 +205,7 @@ class Item
     private const string ID_DESCRIPTION = 'The UUID of the item, or its first 8 or more hexadecimal digits when no other item of the collection starts with them.';
     private const string AMBIGUOUS_ID = 'The id is shortened, and several items of the collection start with it.';
     private const string COLLISION = 'The request collided with a simultaneous one. Nothing was changed, and it can be repeated.';
-    private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or items refer with the rule `restrict` to the item or to one that would be deleted with it: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference. Or more than 1000 other items would be deleted or changed. In every case nothing is deleted or changed. Or: '.self::COLLISION;
+    private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or items refer with the rule `restrict` to the item or to one that would be deleted with it: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference. Or more than '.DeletionResult::MAX_ITEMS.' other items would be deleted or changed, a number the answer has as `limit`. In every case nothing is deleted or changed. Or: '.self::COLLISION;
     private const string REFERS_TO_DESCRIPTION = 'Only items that refer to this IRI, spelled as in the data of the items. It is not resolved: one that nothing refers to gives an empty list.';
     private const array REFERS_TO_SCHEMA = ['type' => 'string', 'format' => 'iri-reference', 'maxLength' => ReferenceForm::MAX_LENGTH];
     private const string TOO_LARGE = 'The request body is larger than 64 KiB.';

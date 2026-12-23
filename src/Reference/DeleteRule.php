@@ -20,7 +20,7 @@ enum DeleteRule: string
     /** The referring item is deleted as well. */
     case Cascade = 'cascade';
 
-    /** The schema keyword beside x-refers-to that names the rule of a reference field. */
+    /** The schema keyword beside `x-resource` or `x-collection` that names the rule of a reference field. */
     public const KEYWORD = 'x-on-delete';
 
     /**
