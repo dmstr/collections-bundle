@@ -42,7 +42,17 @@ final class ItemBody
      */
     public static function data(Request $request): \stdClass
     {
-        $value = (new JsonBody(self::MAX_BYTES, self::MAX_DEPTH))->read($request);
+        return self::fromStream($request->getContent(true));
+    }
+
+    /**
+     * Like {@see self::data()}, for a body that comes from elsewhere.
+     *
+     * @param resource $stream
+     */
+    public static function fromStream($stream): \stdClass
+    {
+        $value = (new JsonBody(self::MAX_BYTES, self::MAX_DEPTH))->readStream($stream);
         if (!$value instanceof \stdClass || ['data'] !== array_keys(get_object_vars($value)) || !$value->data instanceof \stdClass) {
             throw new BadRequestHttpException('The request body must be an object with the single key "data", whose value is an object.');
         }

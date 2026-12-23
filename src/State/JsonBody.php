@@ -11,7 +11,7 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
- * Reads an untrusted JSON request body within limits: a body larger than
+ * Reads an untrusted JSON body within limits: a body larger than
  * the byte limit is 413, one nested deeper than the depth limit or invalid
  * JSON is 400. At most one byte more than the limit is read.
  */
@@ -33,7 +33,16 @@ final readonly class JsonBody
      */
     public function read(Request $request): mixed
     {
-        $stream = $request->getContent(true);
+        return $this->readStream($request->getContent(true));
+    }
+
+    /**
+     * Like {@see self::read()}, for a body that comes from elsewhere.
+     *
+     * @param resource $stream
+     */
+    public function readStream($stream): mixed
+    {
         $body = stream_get_contents($stream, $this->maxBytes + 1);
         if (false === $body) {
             throw new BadRequestHttpException('The request body cannot be read.');

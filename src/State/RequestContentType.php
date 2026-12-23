@@ -18,6 +18,21 @@ final class RequestContentType
     }
 
     /**
+     * The body of $request, whose content type is checked only when the body
+     * is opened: what is wrong with the URI is told first.
+     *
+     * @return \Closure(): resource
+     */
+    public static function acceptedBody(Request $request, HttpOperation $operation): \Closure
+    {
+        return static function () use ($request, $operation) {
+            self::assertAccepted($request, $operation);
+
+            return $request->getContent(true);
+        };
+    }
+
+    /**
      * API Platform checks the content type only of bodies it deserializes
      * itself. One that is missing or not among the `inputFormats` of
      * $operation is 415.

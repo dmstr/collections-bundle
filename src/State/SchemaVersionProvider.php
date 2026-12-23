@@ -12,15 +12,14 @@ use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProviderInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
-use Dmstr\Collections\Entity\SchemaVersionStatus;
-use Dmstr\Collections\Lifecycle\CollectionLifecycle;
+use Dmstr\Collections\Operation\SchemaVersionOperations;
 
 /**
  * Reads the schema versions the caller may see ({@see VisibleCollections})
- * below the slug of their collection: one by its number, or the list by
- * number. A draft gets its token. An unknown or hidden collection is 404 on
- * every path, also for a caller who may publish but lacks the read permission
- * of the collection.
+ * below the slug of their collection, through
+ * {@see SchemaVersionOperations}: one by its number, or the list. An unknown
+ * or hidden collection is 404 on every path, also for a caller who may
+ * publish but lacks the read permission of the collection.
  *
  * For the operations that change something it returns the collection;
  * {@see SchemaVersionProcessor} looks at the version itself.
@@ -30,44 +29,19 @@ use Dmstr\Collections\Lifecycle\CollectionLifecycle;
 final class SchemaVersionProvider implements ProviderInterface
 {
     public function __construct(
-        private readonly VisibleCollections $collections,
-        private readonly CollectionLifecycle $lifecycle,
-        private readonly PaginatedQuery $paginatedQuery,
+        private readonly SchemaVersionOperations $operations,
     ) {
     }
 
     public function provide(Operation $operation, array $uriVariables = [], array $context = []): object|array|null
     {
-        $collection = $this->collections->find($uriVariables['slug'] ?? null) ?? throw HttpRefusal::notFound();
+        $collection = $this->operations->collection($uriVariables['slug'] ?? null);
         if ($operation instanceof HttpOperation && 'GET' !== $operation->getMethod()) {
             return $collection;
         }
 
-        if (!$operation instanceof CollectionOperationInterface) {
-            $number = VisibleCollections::versionNumber($uriVariables, $context);
-            $version = null === $number ? null : $this->collections->findVersion($collection, $number);
-            if (null !== $version) {
-                $this->addToken($version);
-            }
-
-            return $version;
-        }
-
-        $page = $this->paginatedQuery->run(
-            $this->collections->versionsQuery($collection)->orderBy('v.version', 'ASC'),
-            $operation,
-            $context,
-        );
-        foreach ($page as $version) {
-            \assert($version instanceof SchemaVersion);
-            $this->addToken($version);
-        }
-
-        return $page;
-    }
-
-    private function addToken(SchemaVersion $version): void
-    {
-        $version->setDraftToken(SchemaVersionStatus::Draft === $version->getStatus() ? $this->lifecycle->draftToken($version) : null);
+        return $operation instanceof CollectionOperationInterface
+            ? $this->operations->list($collection, $operation, $context)
+            : $this->operations->find($collection, VisibleCollections::versionNumber($uriVariables, $context));
     }
 }

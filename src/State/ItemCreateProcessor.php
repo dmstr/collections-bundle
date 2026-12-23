@@ -11,14 +11,16 @@ use ApiPlatform\State\ProcessorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Item\ItemWriter;
+use Dmstr\Collections\Operation\ItemOperations;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
- * Creates an item: `POST /collections/{slug}/items` with `{"data": {...}}`.
+ * Creates an item: `POST /collections/{slug}/items` with `{"data": {...}}`,
+ * through {@see ItemOperations}.
  *
- * The request body is untrusted, so the processor reads it itself, within
- * limits ({@see ItemBody}), instead of deserializing it into the entity.
+ * The request body is untrusted, so it is read within limits
+ * ({@see ItemBody}) instead of being deserialized into the entity.
  * Validating and storing are left to the {@see ItemWriter}: the data is
  * validated against the newest published schema version of the collection
  * ({@see \Dmstr\Collections\Schema\PublishedSchemaVersions::latestFor()}),
@@ -41,8 +43,7 @@ final class ItemCreateProcessor implements ProcessorInterface
     public const int MAX_DEPTH = ItemBody::MAX_DEPTH;
 
     public function __construct(
-        private readonly ItemWriter $writer,
-        private readonly ItemStatusLoader $statusLoader,
+        private readonly ItemOperations $operations,
     ) {
     }
 
@@ -52,17 +53,12 @@ final class ItemCreateProcessor implements ProcessorInterface
         if (!$data instanceof ContentCollection) {
             throw new NotFoundHttpException('Not Found');
         }
-        $collection = $data;
 
         $request = $context['request'] ?? null;
         if (!$request instanceof Request) {
             throw new \LogicException('Creating an item needs the HTTP request.');
         }
-        $itemData = ItemBody::data($request);
 
-        $item = ItemRefusal::translate(fn (): Item => $this->writer->create($collection, $itemData));
-        $this->statusLoader->load([$item]);
-
-        return $item;
+        return $this->operations->create($data, static fn () => $request->getContent(true));
     }
 }

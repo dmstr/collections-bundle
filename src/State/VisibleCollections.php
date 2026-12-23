@@ -160,8 +160,8 @@ final class VisibleCollections
     }
 
     /**
-     * The number in the URI variable `version`, or null unless it is written
-     * as a positive integer the column can hold (`1`, not `01` or `1abc`).
+     * The number in the URI variable `version`, or null when it is none
+     * ({@see self::parseVersionNumber()}).
      * API Platform casts the variable to int, `1abc` to 1, so the text of
      * the request counts when there is one.
      *
@@ -171,7 +171,13 @@ final class VisibleCollections
     public static function versionNumber(array $uriVariables, array $context): ?int
     {
         $request = $context['request'] ?? null;
-        $version = ($request instanceof Request ? $request->attributes->get('version') : null) ?? $uriVariables['version'] ?? null;
+
+        return self::parseVersionNumber(($request instanceof Request ? $request->attributes->get('version') : null) ?? $uriVariables['version'] ?? null);
+    }
+
+    /** $version as number, or null unless it is written as a positive integer the column can hold (`1`, not `01` or `1abc`). */
+    public static function parseVersionNumber(mixed $version): ?int
+    {
         if ((!\is_string($version) && !\is_int($version)) || 1 !== preg_match('/\A[1-9][0-9]{0,9}\z/', (string) $version)) {
             return null;
         }
