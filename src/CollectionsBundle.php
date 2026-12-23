@@ -8,6 +8,16 @@ namespace Dmstr\Collections;
 
 use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
+use Dmstr\Collections\Command\CollectionCreateCommand;
+use Dmstr\Collections\Command\CollectionDeleteCommand;
+use Dmstr\Collections\Command\CollectionsCommand;
+use Dmstr\Collections\Command\CollectionUpdateCommand;
+use Dmstr\Collections\Command\CommandRunner;
+use Dmstr\Collections\Command\SchemaVersionCreateCommand;
+use Dmstr\Collections\Command\SchemaVersionDiscardCommand;
+use Dmstr\Collections\Command\SchemaVersionPublishCommand;
+use Dmstr\Collections\Command\SchemaVersionReplaceCommand;
+use Dmstr\Collections\Command\SchemaVersionsCommand;
 use Dmstr\Collections\Doctrine\JsonBooleanFunction;
 use Dmstr\Collections\Doctrine\JsonDateFunction;
 use Dmstr\Collections\Doctrine\JsonDateTimeFunction;
@@ -110,6 +120,9 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *  - {@see CollectionOperations}, {@see SchemaVersionOperations} and
  *    {@see ItemOperations}, which the providers and processors of the three
  *    resources call and which need no request;
+ *  - the console commands `collections:…`, one per operation of these
+ *    resources, run by the {@see CommandRunner}; a host gives one a further
+ *    name with a child definition and its own tag `console.command`;
  *  - the {@see SchemaChecker}, the complete check of a schema;
  *  - the {@see CollectionLifecycle}, the one way to create, change and
  *    delete collections and to take their schemas from draft to published
@@ -264,6 +277,36 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ItemChangeProcessor::class)
             ->args([service(ItemOperations::class)])
             ->tag('api_platform.state_processor');
+
+        // The same operations as console commands; name and description come from the attribute of the class.
+        $services->set(CommandRunner::class)
+            ->args([
+                service(TrustedRun::class),
+                service('api_platform.serializer'),
+                service('api_platform.metadata.resource.metadata_collection_factory'),
+                service('api_platform.pagination'),
+            ]);
+        foreach ([
+            CollectionOperations::class => [
+                CollectionsCommand::class,
+                CollectionCreateCommand::class,
+                CollectionUpdateCommand::class,
+                CollectionDeleteCommand::class,
+            ],
+            SchemaVersionOperations::class => [
+                SchemaVersionsCommand::class,
+                SchemaVersionCreateCommand::class,
+                SchemaVersionReplaceCommand::class,
+                SchemaVersionDiscardCommand::class,
+                SchemaVersionPublishCommand::class,
+            ],
+        ] as $operations => $commands) {
+            foreach ($commands as $command) {
+                $services->set($command)
+                    ->args([service(CommandRunner::class), service($operations)])
+                    ->tag('console.command');
+            }
+        }
 
         // The lifecycle of collections and their schemas.
         $services->set(LifecycleTransaction::class)

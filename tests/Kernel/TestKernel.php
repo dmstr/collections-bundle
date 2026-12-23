@@ -10,6 +10,8 @@ use ApiPlatform\Symfony\Bundle\ApiPlatformBundle;
 use Dmstr\ApiPlatformUtils\ApiPlatformUtilsBundle;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\CollectionsBundle;
+use Dmstr\Collections\Command\CollectionsCommand;
+use Dmstr\Collections\Command\SchemaVersionDiscardCommand;
 use Dmstr\Collections\Security\TrustedResourceAccessChecker;
 use Dmstr\DoctrineAuditLog\DoctrineAuditLogBundle;
 use Dmstr\DoctrineAuditLog\Entity\LogEntry;
@@ -78,6 +80,9 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  *   its own, so that every other test proves the bundle works without one.
  * - The environment {@see self::LIST_PARAMETERS_ENVIRONMENT} is a host with
  *   other settings for the query parameters of lists.
+ * - {@see self::CONSOLE_ENVIRONMENT} is a host with further names for
+ *   commands of the bundle and a largest page size,
+ *   {@see self::UNPAGED_ENVIRONMENT} one without pages.
  * - The resource `Vault` in {@see self::HOST_RESOURCE_DIR} is one of the host
  *   that is no entity, with {@see VaultVoter}. The environment
  *   {@see self::UNDECORATED_ENVIRONMENT} lacks the bundle's
@@ -115,6 +120,19 @@ final class TestKernel extends Kernel implements CompilerPassInterface
      * pagination itself and lets the caller choose the page size.
      */
     public const string LIST_PARAMETERS_ENVIRONMENT = 'list_parameters';
+
+    /** A host that names commands of the bundle itself and lets the caller choose a page size up to {@see self::MAX_PAGE_SIZE}. */
+    public const string CONSOLE_ENVIRONMENT = 'console';
+    public const int MAX_PAGE_SIZE = 2;
+
+    /** The names, each for one command of the bundle. */
+    public const array COMMAND_ALIASES = [
+        'host:collections' => CollectionsCommand::class,
+        'host:drafts:drop' => SchemaVersionDiscardCommand::class,
+    ];
+
+    /** A host that does not divide lists into pages. */
+    public const string UNPAGED_ENVIRONMENT = 'unpaged';
 
     /** The same host with the access checker of API Platform as it is, without the decorator of the bundle. */
     public const string UNDECORATED_ENVIRONMENT = 'undecorated';
@@ -314,6 +332,17 @@ final class TestKernel extends Kernel implements CompilerPassInterface
                 ],
                 'collection' => ['pagination' => ['page_parameter_name' => 'p', 'items_per_page_parameter_name' => 'size']],
             ]);
+        }
+
+        if (self::CONSOLE_ENVIRONMENT === $this->environment) {
+            $container->extension('api_platform', ['defaults' => ['pagination_client_items_per_page' => true, 'pagination_maximum_items_per_page' => self::MAX_PAGE_SIZE]]);
+            $aliases = $container->services();
+            foreach (self::COMMAND_ALIASES as $name => $class) {
+                $aliases->set('test.command.'.$name)->parent($class)->tag('console.command', ['command' => $name]);
+            }
+        }
+        if (self::UNPAGED_ENVIRONMENT === $this->environment) {
+            $container->extension('api_platform', ['defaults' => ['pagination_enabled' => false]]);
         }
 
         $services = $container->services()
