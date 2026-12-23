@@ -9,6 +9,7 @@ namespace Dmstr\Collections\State;
 use ApiPlatform\Validator\Exception\ValidationException;
 use Dmstr\Collections\Item\AmbiguousItemIdException;
 use Dmstr\Collections\Item\ItemNotFoundException;
+use Dmstr\Collections\Item\ItemReferencedException;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
@@ -30,6 +31,8 @@ final class ItemRefusal
      * Runs $write and translates its refusal:
      *  - an id without an item is 404 with the text of every other 404;
      *  - a shortened id that several items start with is 409;
+     *  - an item that others refer to is 409 with those the caller may read
+     *    ({@see \Dmstr\Collections\ApiResource\DeletionBlockedException});
      *  - data that does not match is 422 with one violation per mismatch, its
      *    `propertyPath` the path inside the data
      *    ({@see \Dmstr\Collections\Validation\ItemDataViolation});
@@ -53,6 +56,8 @@ final class ItemRefusal
             throw HttpRefusal::notFound();
         } catch (AmbiguousItemIdException $e) {
             throw new ConflictHttpException($e->getMessage());
+        } catch (ItemReferencedException $e) {
+            throw $e->blockers->toHttpException();
         } catch (ItemWriteRefusedException $e) {
             if (!$e->hasViolations()) {
                 throw new UnprocessableEntityHttpException($e->getMessage());

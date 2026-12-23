@@ -13,9 +13,8 @@ use ApiPlatform\Metadata\ResourceClassResolverInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\Persistence\ManagerRegistry;
-use Symfony\Component\Uid\AbstractUid;
-use Symfony\Component\Uid\Uuid;
 
 /**
  * Resolves the value of a reference field to its target, or to nothing.
@@ -45,9 +44,6 @@ use Symfony\Component\Uid\Uuid;
  */
 final class ReferenceResolver
 {
-    /** Longest identifier text: the length of the index column. */
-    private const int MAX_IDENTIFIER_LENGTH = 255;
-
     /** @var array<string, list<class-string>>|null short name => resource classes */
     private ?array $classesByShortName = null;
 
@@ -85,11 +81,7 @@ final class ReferenceResolver
             if (null === $class || $object instanceof Item || $object instanceof ContentCollection || $object instanceof SchemaVersion) {
                 return null;
             }
-            try {
-                if ($this->resourceClassResolver->getResourceClass($object) !== $class) {
-                    return null;
-                }
-            } catch (\Throwable) {
+            if ($this->resourceClassOf($object) !== $class) {
                 return null;
             }
             $collectionId = null;
@@ -100,8 +92,54 @@ final class ReferenceResolver
         return null === $identifier ? null : new ReferenceTarget($iri, $type, $identifier, $collectionId);
     }
 
-    /** The one resource class with $shortName, or null when none or several have it. */
+    /**
+     * Every type under which the index may hold references to $object: all
+     * short names of its API resource class, none when it has no such class.
+     *
+     * @return list<string>
+     */
+    public function typesOf(object $object): array
+    {
+        $class = $this->resourceClassOf($object);
+
+        return null === $class ? [] : array_map(strval(...), array_keys(array_filter(
+            $this->classesByShortName(),
+            static fn (array $classes): bool => \in_array($class, $classes, true),
+        )));
+    }
+
+    /** The identifier of $object as target of a reference, or null when it cannot be one. */
+    public function identifierOf(object $object): ?EntityIdentifier
+    {
+        $class = $this->resourceClassOf($object);
+
+        return null === $class ? null : $this->identifier($class, $object);
+    }
+
+    /** @return class-string|null */
+    private function resourceClassOf(object $object): ?string
+    {
+        try {
+            return $this->resourceClassResolver->getResourceClass($object);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * The one resource class with $shortName, or null when none or several have it.
+     *
+     * @return class-string|null
+     */
     private function classForShortName(string $shortName): ?string
+    {
+        $classes = $this->classesByShortName()[$shortName] ?? [];
+
+        return 1 === \count($classes) ? $classes[0] : null;
+    }
+
+    /** @return array<string, list<class-string>> */
+    private function classesByShortName(): array
     {
         if (null === $this->classesByShortName) {
             $map = [];
@@ -116,13 +154,15 @@ final class ReferenceResolver
             $this->classesByShortName = array_map(static fn (array $classes): array => array_keys($classes), $map);
         }
 
-        $classes = $this->classesByShortName[$shortName] ?? [];
-
-        return 1 === \count($classes) ? $classes[0] : null;
+        return $this->classesByShortName;
     }
 
-    /** The single Doctrine identifier of $object as text, or null when there is not exactly one usable identifier. */
-    private function identifier(string $class, object $object): ?string
+    /**
+     * The single Doctrine identifier of $object, or null when there is not exactly one usable identifier.
+     *
+     * @param class-string $class the resource class of $object
+     */
+    private function identifier(string $class, object $object): ?EntityIdentifier
     {
         $manager = $this->registry->getManagerForClass($class);
         if (null === $manager) {
@@ -135,14 +175,16 @@ final class ReferenceResolver
         }
         $value = $metadata->getIdentifierValues($object)[$names[0]] ?? null;
 
-        $text = match (true) {
-            $value instanceof Uuid => $value->toRfc4122(),
-            $value instanceof AbstractUid => $value->toString(),
-            \is_int($value) => (string) $value,
-            \is_string($value) => $value,
-            default => null,
-        };
+        $text = EntityIdentifier::textOf($value);
+        if (null === $text) {
+            return null;
+        }
+        if ($metadata instanceof ClassMetadata) {
+            // A mapped superclass has no table, the class of the object has.
+            $entity = $metadata->isMappedSuperclass ? $manager->getClassMetadata($object::class) : $metadata;
+            $class = $entity instanceof ClassMetadata ? $entity->rootEntityName : $class;
+        }
 
-        return null === $text || '' === $text || \strlen($text) > self::MAX_IDENTIFIER_LENGTH ? null : $text;
+        return new EntityIdentifier($class, $value, $text);
     }
 }

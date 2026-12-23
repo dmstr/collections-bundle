@@ -35,6 +35,8 @@ Version 0.4.0 completes the items API: items can be replaced and deleted, tell w
 
 Version 0.5.0 lets clients filter and sort the items of a collection by the fields of its schema (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); the OpenAPI document names the parameters of every collection.
 
+Version 0.6.0 protects references: an item that other items refer to can no longer be deleted (see [Deleting an item](#deleting-an-item)), a host application can ask the same for its own entities before it deletes them (see [Protecting entities of the host](#protecting-entities-of-the-host)), and the parameter `refersTo` finds the items that refer to something (see [Finding what refers to an IRI](#finding-what-refers-to-an-iri)). It has breaking changes and a migration; the [changelog](./CHANGELOG.md) names them.
+
 There is no console command.
 
 ## Requirements
@@ -99,6 +101,8 @@ All tables carry the prefix `collections_` and a UUID primary key `id`, plus `cr
 The migration `Version20261222130000` adds `read_permission` and `write_permission`; existing collections name no permission and stay as accessible as before. Migrating down drops both columns with their values, so afterwards only the permissions of the bundle guard the items.
 
 The migration `Version20261222140000` adds `status_reason`, null for existing items. Migrating down drops the column with its values; whether an item is outdated is not stored and does not depend on it.
+
+The migration `Version20261223090000` adds two indexes to `collections_item_reference`, one on `target_type` and `target_identifier`, which the checks before a deletion use, and one on `target_iri` for the parameter `refersTo`. No row changes, but saving items waits while the indexes are built. Migrating down drops them.
 
 The entity is called `ContentCollection` rather than `Collection` to avoid confusion with Doctrine's `Collection` interface.
 
@@ -212,8 +216,9 @@ Both throw a `PublishedSchemaVersionChangedException`. DQL and direct SQL bypass
 - **References:** `$ref` is `#` or `#/<JSON pointer>` and points to a place of the same schema where a schema stands, for example below `$defs` or `properties`. URLs, files, relative URIs, anchors (`#name`) and references to other parts such as `#/const` are refused. Recursion through properties or array items is fine; a cycle that never reaches one is refused.
 - **Refused keywords:** `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` and `$recursiveAnchor`, because they can change where a reference resolves. This check and the one of the form of `$ref` do not know where a key stands, so a property with one of these names, `$ref` included, is refused as well.
 - **Reference fields** are well-formed, in a supported place (see [Where reference fields may stand](#where-reference-fields-may-stand)) and do not name `ContentCollection` or `SchemaVersion` as their resource.
+- **`x-on-delete`** stands on a reference field only and is `restrict` (see [`x-on-delete`](#x-on-delete)).
 
-Unknown keywords (`x-…`) and unknown formats are allowed. What stands in `const`, `default`, `enum` and `examples` is data and is not checked against the meta-schema; size, depth, `$ref`, the refused keywords and the markers of reference fields are checked there as well.
+Other unknown keywords (`x-…`) and unknown formats are allowed. What stands in `const`, `default`, `enum` and `examples` is data and is not checked against the meta-schema; size, depth, `$ref`, the refused keywords and the markers of reference fields are checked there as well.
 
 Schemas that were published before these rules existed stay published and are not checked again. A draft created as a copy of such a version is checked and may be refused; pass a corrected schema then.
 
@@ -294,7 +299,7 @@ The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPe
 |---|---|---|
 | `collections:schema_write` | create, change and delete collections, name the permissions of a collection, create, change and discard drafts, and see what is not published | `POST /api/collections`, `PATCH` and `DELETE /api/collections/{slug}`, `POST /api/collections/{slug}/schema-versions`, `PUT` and `DELETE /api/collections/{slug}/schema-versions/{version}`; also decides on every path whether unpublished collections and drafts are visible, and shows collections and schema versions, but not items, without the read permission of the collection |
 | `collections:schema_publish` | publish a draft schema version | `POST /api/collections/{slug}/schema-versions/{version}/publish` |
-| `collections:item_read` | read collections, their schema versions and their items | `GET /api/collections`, `GET /api/collections/{slug}`, `GET /api/collections/{slug}/schema-versions`, `GET /api/collections/{slug}/schema-versions/{version}`, `GET /api/collections/{slug}/items` and `GET /api/collections/{slug}/items/{id}`; also when an item is saved with a reference to an item (`x-collection`, see [References](#references)) |
+| `collections:item_read` | read collections, their schema versions and their items | `GET /api/collections`, `GET /api/collections/{slug}`, `GET /api/collections/{slug}/schema-versions`, `GET /api/collections/{slug}/schema-versions/{version}`, `GET /api/collections/{slug}/items`, `GET /api/collections/{slug}/items/{id}` and `GET /api/collection-items`; also when an item is saved with a reference to an item (`x-collection`, see [References](#references)), and for the list of items that keep something from being deleted (see [Deleting an item](#deleting-an-item)) |
 | `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items`, `PUT` and `DELETE /api/collections/{slug}/items/{id}` |
 
 The permissions are abstract: the bundle grants none of them to any role and ships no voter that decides them. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter. The operations check them with `is_granted('collections:…')`; a voter that abstains means access denied unless the application's access decision strategy says otherwise. An anonymous request gets the firewall's answer (usually 401), an authenticated one without the permission 403. Both are decided before the slug is looked up, so they do not tell whether a collection exists.
@@ -358,7 +363,7 @@ Both fields are part of an answer only for callers with `collections:schema_writ
 
 - Without the read permission a collection is hidden: it is in no list and no total, and every path below its slug answers 404, exactly like an unknown slug.
 - A caller who may see the collection but lacks its write permission gets 403 when creating, replacing or deleting an item, with the same answer as without `collections:item_write`. This is decided before the id is looked up and the body is read, so it says nothing about whether an item exists.
-- `collections:schema_write` is the exception for maintenance: its holder sees and changes a collection, its schema versions and its two permissions without the read permission, and can thus correct a wrong one. The items stay closed: every item path answers 404, and the concrete paths of the collection are not in the caller's OpenAPI document.
+- `collections:schema_write` is the exception for maintenance: its holder sees and changes a collection, its schema versions and its two permissions without the read permission, and can thus correct a wrong one. The items stay closed: every item path below the slug answers 404, `/api/collection-items` leaves them out, and the concrete paths of the collection are not in the caller's OpenAPI document.
 
 ### A permission nobody holds or that is no longer registered
 
@@ -544,14 +549,14 @@ This holds for the JSON text of the answer. A client that decodes it into a stru
 
 - A collection without a published version is visible only with `collections:schema_write`. For everybody else it is in no list and answers 404 on every path, the item paths included, exactly like an unknown slug.
 - A collection that names a read permission is visible only to callers who hold it, or `collections:schema_write`. For everybody else it is hidden in the same way.
-- The items of such a collection need the read permission always, also with `collections:schema_write`; without it every item path is 404.
+- The items of such a collection need the read permission always, also with `collections:schema_write`; without it every item path below the slug is 404, and `/api/collection-items` neither lists nor counts them.
 - A draft is visible only with `collections:schema_write` as well. For everybody else it is not in the list, and its number is 404.
 - `readPermission` and `writePermission` need `collections:schema_write`. Every other field except `slug` and `version` needs `collections:item_read`. Without it the answer to a change contains only `@id`, `@type` and `version`, or for a collection `slug`, `readPermission` and `writePermission`, and thus no `draftToken`. Writing over REST therefore needs `collections:item_read` as well in practice.
 - With `collections:schema_publish` alone a caller sees neither the draft nor its token, and a collection that was never published is 404. Publishing therefore needs `collections:item_read`, `collections:schema_write` and `collections:schema_publish` in practice. The one exception is a caller who is handed number and token of a draft by somebody else: for a collection with a published version `collections:schema_publish` is enough then, together with the read permission if the collection names one; without that, publishing is 404.
 
 ## Items API
 
-An item lives below the slug of its collection. All five operations are served by the resource `Item`. The permission in the table is always needed; a collection can name further ones (see [Permissions per collection](#permissions-per-collection)).
+An item lives below the slug of its collection. All six operations are served by the resource `Item`; five of them lie below the slug, the sixth searches all collections. The permission in the table is always needed; a collection can name further ones (see [Permissions per collection](#permissions-per-collection)).
 
 | Method and path | Operation name | Permission | Answer |
 |---|---|---|---|
@@ -560,12 +565,13 @@ An item lives below the slug of its collection. All five operations are served b
 | `POST /api/collections/{slug}/items` | `collections_item_create` | `collections:item_write` | 201 with the new item |
 | `PUT /api/collections/{slug}/items/{id}` | `collections_item_replace` | `collections:item_write` | 200 with the changed item |
 | `DELETE /api/collections/{slug}/items/{id}` | `collections_item_delete` | `collections:item_write` | 204 |
+| `GET /api/collection-items` | `collections_reference_list` | `collections:item_read` | 200 with the items of all collections that refer to the IRI in `refersTo` (see [Finding what refers to an IRI](#finding-what-refers-to-an-iri)), oldest first, paginated |
 
 The name `collections_item_get` is stable: API Platform builds the IRI of an item (`/api/collections/{slug}/items/{id}`) from this operation, so references to items depend on it.
 
 The slug and the id are looked up together: an id that belongs to another collection, an unknown slug and a text that is no id all answer 404. An item can therefore never be reached through the slug of a collection it does not belong to. The list of an unknown slug is 404 too, not an empty list, so a client can tell a missing collection from an empty one.
 
-A collection without a published schema version is 404 for all five operations as well, unless the caller holds `collections:schema_write`. A collection whose read permission the caller lacks is always 404 on them, also with `collections:schema_write` (see [What a caller sees](#what-a-caller-sees)).
+A collection without a published schema version is 404 for the five operations below the slug as well, unless the caller holds `collections:schema_write`. A collection whose read permission the caller lacks is always 404 on them, also with `collections:schema_write` (see [What a caller sees](#what-a-caller-sees)).
 
 ### Short ids
 
@@ -654,10 +660,34 @@ A parameter that names no field to filter or sort by is ignored. One that does a
 
 Some names do not work as filter:
 
-- **Reserved names.** `order` and the paging parameters, by default `page`, `itemsPerPage`, `pagination` and `partial` or the names the host gave them (`api_platform.collection.pagination`), keep their meaning, also while the host has the paging option turned off. A field with such a name cannot be filtered, but it can be sorted by: `order[page]=asc`.
+- **Reserved names.** `order`, `refersTo` (see [Finding what refers to an IRI](#finding-what-refers-to-an-iri)) and the paging parameters, by default `page`, `itemsPerPage`, `pagination` and `partial` or the names the host gave them (`api_platform.collection.pagination`), keep their meaning, also while the host has the paging option turned off. A field with such a name cannot be filtered, but it can be sorted by: `order[page]=asc`.
 - **Names that cannot be written in a query.** A field whose name contains `[`, `]` or a null byte, is empty or consists of white space only can be neither filtered nor sorted by.
 
 The schema rules allow both, and items can have such fields. Every other name works; encode it as usual in a URL.
+
+### Finding what refers to an IRI
+
+The parameter `refersTo` finds the items whose data holds a [reference](#references) to an IRI, whether it names an entity or an item. In the list of a collection it goes together with filters, `order` and paging:
+
+```http
+GET /api/collections/products/items?refersTo=/api/widgets/7&order[title]=asc
+Accept: application/ld+json
+```
+
+`GET /api/collection-items` searches all collections. Its answer has the form of every list of items, and the `@id` of each item names its collection:
+
+```http
+GET /api/collection-items?refersTo=/api/widgets/7
+Accept: application/ld+json
+```
+
+- Both need `collections:item_read`. `/api/collection-items` lists only items the caller may read, and the total counts only those, also for a caller with `collections:schema_write`.
+- The IRI is compared with the references as they are stored and is never resolved. Another spelling, a short id in it, or an IRI nothing refers to gives an empty list. References whose target no longer exists are found like any other. Encode the IRI as usual in a URL.
+- An item that refers to the IRI in several fields is listed once.
+- `/api/collection-items` requires the parameter; without it the answer is 400. There are no filters by field and no sorting there: such parameters are ignored, and the list is oldest first. Only `order` without a field in brackets is 400, as in every list.
+- A value that cannot be a reference is 400 on both paths: an empty one, a list (`refersTo[]=…`), one that does not start with a single `/`, such as a complete URL, one with a null character or invalid UTF-8, or one of more than 1024 bytes. In the list of a collection this is decided after 401, 403 and 404, like every filter.
+- `refersTo` is a reserved name: a field called `refersTo` cannot be filtered, but it can be sorted by (`order[refersTo]=asc`).
+- When the host has given one of its paging parameters the name `refersTo`, paging wins. The list of a collection cannot be searched for references then, and `/api/collection-items` always answers 400.
 
 ### Creating an item
 
@@ -690,15 +720,52 @@ Accept: application/ld+json
 - The content type is `application/ld+json` or `application/json`; any other or a missing one is 415.
 - Sending the content an up-to-date item already has, in whatever key order, is 200 and writes nothing.
 - The last writer wins. Changes of the same item are carried out one after the other, and there is no token or version by which a client could notice that somebody else has changed the item since it was read.
+- When a target of a reference is deleted while the item is being saved, the answer is 422 as for every missing target (see [Locks](#locks)).
 - When a schema version is published while a change is running, the item may end up on the version before it and be `outdated`.
 
 ### Deleting an item
 
-`DELETE` removes the item and its entries in the reference index for good and answers 204. Items that refer to it are neither checked nor changed; [Limits and known limitations](#limits-and-known-limitations) names the consequences.
+`DELETE` removes the item and its entries in the reference index for good and answers 204, provided that no other item refers to it.
 
 ```http
 DELETE /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
 ```
+
+An item that other items refer to is not deleted: the answer is 409, and nothing changes. For an item of the collection `people` that three items refer to, one of them in a collection the caller may not read:
+
+```http
+DELETE /api/collections/people/items/0193f0a2-1b7d-7a90-8c35-6e4d2f0b9a18
+Accept: application/json
+```
+
+```json
+{
+    "type": "/errors/409",
+    "title": "An error occurred",
+    "status": 409,
+    "detail": "It cannot be deleted, because items refer to it.",
+    "blockers": [
+        {
+            "item": "/api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10",
+            "collection": "products",
+            "fields": ["/contacts/*/person", "/owner"]
+        },
+        {
+            "item": "/api/collections/products/items/0193f0a9-02d4-7b16-a1f8-93c5e07d4b62",
+            "collection": "products",
+            "fields": ["/owner"]
+        }
+    ],
+    "totalBlockers": 3
+}
+```
+
+- `blockers` lists the items that refer to it, by id and at most 20: the IRI of the item, the slug of its collection, and the fields that hold the reference, as paths of the [reference index](#reference-index) with `*` for array elements. It names only items the caller may read, and is empty for a caller without `collections:item_read`.
+- `totalBlockers` is the number of all items that refer to it, also those the caller may not read. An item with several references counts once.
+- A reference of the item to itself does not count.
+- To delete the item, remove the references first, by changing or deleting the items that hold them. Of two items that refer to each other, one has to give up its reference before the other can be deleted. When the schema requires the field, it has to refer to something else instead; where there is nothing else, neither item can be deleted before a new schema version makes the field optional.
+- In JSON-LD the `@type` is `DeletionBlocked` and not that of other errors. With API Platform's option `hydra_prefix`, `title` and `description` have no prefix here, while other errors have `hydra:title` and `hydra:description`.
+- The other 409 of this operation, for a short id that is ambiguous, has neither `blockers` nor `totalBlockers`.
 
 ### Order of the checks
 
@@ -708,7 +775,8 @@ DELETE /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
 2. 404 when the collection is unknown or hidden from the caller;
 3. 403 when the caller lacks the write permission the collection names;
 4. 404 when the collection has no such item or the id is none, 409 when a short id is ambiguous;
-5. for `PUT`: 415 for the content type, 413 for a body that is too large, 400 for one that is not `{"data": {...}}` or nested too deep, 422 for the data.
+5. for `PUT`: 415 for the content type, 413 for a body that is too large, 400 for one that is not `{"data": {...}}` or nested too deep, 422 for the data;
+6. for `DELETE`: 409 when other items refer to the item.
 
 A hidden collection therefore answers exactly like an unknown slug, whatever id or body is sent. An item that another caller deletes in the meantime is 404.
 
@@ -721,13 +789,13 @@ The service `Dmstr\Collections\Item\ItemWriter` is the way to write items from P
 | `create($collection, $data)` | Creates an item and returns it. |
 | `replace($collection, $id, $data)` | Replaces the content of the item with this id, complete or short, and returns the item. |
 | `update($item, $data)` | The same for an item the caller holds as object. |
-| `delete($collection, $id)` | Deletes the item with this id, complete or short. |
+| `delete($collection, $id)` | Deletes the item with this id, complete or short, unless other items refer to it. |
 | `resolve($collection, $id)` | Returns the complete id as `Uuid`, for a caller that has to know whether the item exists before it reads the data. |
 
-`$collection` is a `ContentCollection`, `$data` the content decoded with objects (`json_decode($json)`). The refusals are in `Dmstr\Collections\Item`: `ItemNotFoundException`, `AmbiguousItemIdException` and `ItemWriteRefusedException`, whose `violations` name the refused parts of the data. Nothing was written then, and the entity manager stays open; any other exception during the write rolls back and closes it.
+`$collection` is a `ContentCollection`, `$data` the content decoded with objects (`json_decode($json)`). The refusals are in `Dmstr\Collections\Item`: `ItemNotFoundException`, `AmbiguousItemIdException`, `ItemWriteRefusedException`, whose `violations` name the refused parts of the data, and `ItemReferencedException`, whose `blockers` tell which items refer to the one to delete, in the form the [guard](#protecting-entities-of-the-host) returns. Nothing was written then, and the entity manager stays open; any other exception during the write rolls back and closes it.
 
 - **Permissions.** The service does not check whether the caller may write the collection; ask the [voter](#checking-access-in-your-own-code) before. It does check the references in the data for the current caller.
-- **No open transaction and no pending changes.** `replace()`, `update()` and `delete()` lock the item and read it again, so call them outside a transaction and flush pending changes first. Unlike `CollectionLifecycle` the service does not refuse otherwise: pending changes of the item are lost, and those of other entities are written along.
+- **No open transaction and no pending changes.** `replace()`, `update()` and `delete()` lock the item and read it again, and every save locks the targets of the references until its transaction ends (see [Locks](#locks)). So call the methods outside a transaction and flush pending changes first. Unlike `CollectionLifecycle` the service does not refuse otherwise: pending changes of the item are lost, and those of other entities are written along.
 - **Status.** `Item::getStatus()` and `getStatusReason()` depend on the current version of the collection, which is loaded only for the answers of the API. Set it with `Item::setCurrentVersion()` before; without it every item looks `valid`.
 
 ## References
@@ -756,6 +824,18 @@ A reference field stands at the root or below chains of `properties` and `items`
 
 `x-resource: ContentCollection` and `x-resource: SchemaVersion` are refused as well, when a draft is saved and when it is published: entity targets are not permission-checked, so a reference would tell whether an unpublished collection or a draft exists. A version published with such a field before 0.3.0 stays published and stays in the OpenAPI document, but the field accepts no value any more: every value is refused with the message for invalid references below, whether the target exists or not. A draft copied from such a version is refused; send a corrected schema.
 
+### `x-on-delete`
+
+The keyword `x-on-delete` on a reference field says what happens when somebody deletes the target. The only value is `restrict`: the target is not deleted while an item refers to it. A field without the keyword behaves the same, so it only makes the rule visible in the schema:
+
+```json
+{"type": "string", "format": "iri-reference", "x-resource": "Widget", "x-on-delete": "restrict"}
+```
+
+- Any other value, and the keyword anywhere but on a reference field (at an object, at the array around the reference fields, next to `$ref`, in `$defs`), is refused with the JSON pointer of the keyword, when a draft is saved and when it is published. A property that is called `x-on-delete` is fine, and so is the text inside values such as `default`.
+- This also concerns a draft that is created as a copy of a published version with another value, and a draft with another value that was saved before 0.6.0. Send a corrected schema.
+- A version that is published already is not checked again. Whatever its `x-on-delete` says, it behaves like `restrict`, and its reference fields, their index entries and its paths in the OpenAPI document stay.
+
 ### Checks when an item is saved
 
 Every save goes through `Dmstr\Collections\Item\ItemWriter` (`create()`, used by `POST`, `replace()`, used by `PUT`, and `update()` for services). After the data matched the schema of the newest published version, the values at reference fields are checked in this order:
@@ -770,6 +850,8 @@ Every save goes through `Dmstr\Collections\Item\ItemWriter` (`create()`, used by
 
 A refused value is 422 in the form described under [Errors](#errors), with `propertyPath` at the value, the array index included (`data/owner`, `data/related/2`, `data/contacts/1/person`). Steps 2 to 7 all give the one message `The value is not a valid reference for this field.`, so the answer does not tell a missing target from an unreadable or wrong one. The limits have their own messages: `The data holds more than 100 references.` (at `data`) and `The reference is longer than 1024 bytes.` (at the value). Nothing is written when a save is refused.
 
+When all values are accepted, the save locks their targets before it writes (see [Locks](#locks)). A target that has been deleted since it was checked is refused with the same message at the same path.
+
 A change is validated against the newest published version as well, never against the item's own version: valid data lifts the item to that version, invalid data is refused and the item keeps its version, data and index entries. A change whose data (compared without key order) and version are the stored ones does not rewrite the item row, so `updated_at` stays.
 
 Every save checks all references of the item again for the current caller, not only the changed ones. A change therefore refuses an unchanged reference once its target has been deleted or the caller can no longer read it, for example because the target's collection now names a read permission the caller lacks.
@@ -778,14 +860,90 @@ Every save checks all references of the item again for the current caller, not o
 
 Each save writes the references of the item into `collections_item_reference`, in the same transaction as the item: one entry per field path and IRI (the same target twice in one array field gives one entry). `field_path` is the schema location with `*` for array elements (`/owner`, `/related/*`, `/contacts/*/person`), `target_type` the short name (`Item` for items), `target_identifier` the single identifier as text (a UUID in lowercase RFC 4122 form, an integer in decimal), `target_collection_id` the collection of a target item and null for entities. Entries no longer present are deleted, new ones inserted, unchanged ones are left untouched. The entries disappear with their item, also when the item is deleted with SQL.
 
+### Protecting entities of the host
+
+Items can refer to entities of the host application, and only the host deletes those. The service `Dmstr\Collections\Reference\CollectionReferenceGuard` tells it whether items refer to an entity. Inject it by its class name and ask inside the transaction that deletes the entity, here in the processor of a `Delete` operation:
+
+```php
+use ApiPlatform\Metadata\Operation;
+use ApiPlatform\State\ProcessorInterface;
+use Dmstr\Collections\Reference\CollectionReferenceGuard;
+use Doctrine\ORM\EntityManagerInterface;
+
+// #[ApiResource(operations: [new Get(), new Delete(processor: WidgetDeleteProcessor::class)])] class Widget
+final class WidgetDeleteProcessor implements ProcessorInterface
+{
+    public function __construct(
+        private readonly EntityManagerInterface $entityManager,
+        private readonly CollectionReferenceGuard $guard,
+    ) {
+    }
+
+    public function process(mixed $data, Operation $operation, array $uriVariables = [], array $context = []): null
+    {
+        $connection = $this->entityManager->getConnection();
+        $connection->beginTransaction();
+        try {
+            $blockers = $this->guard->check($data);
+            if (!$blockers->isBlocked()) {
+                $this->entityManager->remove($data);
+                $this->entityManager->flush();
+                $connection->commit();
+
+                return null;
+            }
+            $connection->rollBack();
+        } catch (\Throwable $e) {
+            $this->entityManager->close();
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+
+            throw $e;
+        }
+
+        throw $blockers->toHttpException();
+    }
+}
+```
+
+`check()` locks the row of the entity until the transaction ends and returns a `ReferenceBlockers`:
+
+- `isBlocked()` tells whether at least one item refers to the entity;
+- `$blockers` lists the items the current caller may read, at most 20, each with `item`, `collection` and `fields`;
+- `$totalBlockers` is the number of all of them;
+- `toHttpException()` returns the exception for the 409 described under [Deleting an item](#deleting-an-item). It throws a `\LogicException` when nothing is blocked.
+
+Roll back before you throw it, as above: Doctrine's `wrapInTransaction()` closes the entity manager on every exception.
+
+The guard only answers. It never deletes the entity and never changes an item; when the entity is blocked, it is up to the host not to delete it. Without a login, on the command line or in a worker, the list is normally empty, and the total is complete all the same.
+
+Something no item can refer to is not blocked: an object that is no API resource or no Doctrine entity, or an entity with a composite key. Wrong use is a `\LogicException`:
+
+- no transaction is open on the database connection of the bundle, whatever the object;
+- the entity is an `Item`, a `ContentCollection` or a `SchemaVersion`: they are deleted with `ItemWriter` and `CollectionLifecycle`, which check for themselves;
+- the entity is stored on another database connection than the items, where the lock could not protect it;
+- the entity has no identifier, because it is not stored yet or was removed and flushed before the call. Ask before you delete.
+
+### Locks
+
+Saving a reference and deleting its target exclude each other. Whoever comes second waits for the first: a deletion then finds the new reference and is refused (409), a save finds the target gone and is refused (422). For this, every save locks the rows of all targets of the item, the unchanged ones included, until its transaction ends, also the rows of entities of the host.
+
+- **What the host notices.** On a row that an item being saved refers to, `DELETE`, `SELECT … FOR UPDATE` and an `UPDATE` that changes a column of a unique index wait until the save has ended, and a save waits for them. Ordinary updates of the row do not wait, and neither do reads or other saves that refer to the same row. Two items that refer to each other can be saved at the same time.
+- **Isolation level.** The protection holds under `READ COMMITTED`, the default of PostgreSQL. Under a stricter level the check may not see a reference that was saved while it waited.
+- **One database connection.** An entity that Doctrine manages on another connection than the items can be referenced, but is not locked and cannot be protected.
+- **Database privilege.** The database user of the application needs the privilege `UPDATE` on the tables of the entities that items refer to, because PostgreSQL asks for it when a row is locked. Without it, saving such an item fails.
+- **Views.** An entity that is mapped to a view with `GROUP BY` or another aggregation cannot be locked, so an item that refers to it cannot be saved.
+- **Several entities in one transaction.** A host that asks the guard for more than one entity in a transaction does so in a fixed order, best by table name and identifier, as saving does. Otherwise two transactions can wait for each other, and PostgreSQL ends one of them with an error; the bundle does not try again.
+
 ## Errors
 
 | Status | Cause |
 |---|---|
-| 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object. For the list of items: a filter or `order` cannot be applied (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); `detail` names the parameter and the reason, never the value |
+| 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object. For the list of items: a filter or `order` cannot be applied (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); `detail` names the parameter and the reason, never the value. The same for a value of `refersTo` that cannot be a reference, and for `/api/collection-items` without it |
 | 401 / 403 | not logged in / logged in without the permission of the operation; decided before 404, whether the collection exists or not. Creating, replacing and deleting an item is also 403 without the write permission the collection names, for a caller who may see the collection |
 | 404 | unknown slug, or a collection or draft the caller may not see; on the item paths also a collection whose read permission the caller lacks; unknown or foreign item id, or a text that is no id; unknown version number when reading; a `{version}` that is not written as a positive integer up to 2147483647 (`01`, `1abc`) |
-| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id |
+| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id; other items refer to the item to delete (with `blockers` and `totalBlockers`, see [Deleting an item](#deleting-an-item)) |
 | 413 | the body is larger than 64 KiB (items) or 256 KiB (collections and schema versions) |
 | 415 | the content type is missing or not accepted (collections and schema versions, see [Collections and schemas API](#collections-and-schemas-api), and `PUT` of an item; not checked when an item is created) |
 | 422 | collections and schema versions: a value is missing or not valid, a permission is not registered, a key is unknown, the draft token is missing or not a string, or the schema breaks the [schema rules](#schema-rules); items: the collection has no published schema version, its schema cannot be applied, `data` does not match the schema, or a reference is refused (see [References](#references)) |
@@ -837,7 +995,7 @@ The messages describe the data only; error answers never name classes, queries o
 
 ## OpenAPI document
 
-The operations of `ContentCollection` and `SchemaVersion` appear in the OpenAPI document with their request bodies, each only for callers with its permission. The resource `Item` appears with generic paths, `/api/collections/{slug}/items` and `/api/collections/{slug}/items/{id}`, whose `data` is free JSON. The decorator `Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory` adds, for every collection with a published version, concrete paths with the collection's schema:
+The operations of `ContentCollection` and `SchemaVersion` appear in the OpenAPI document with their request bodies, each only for callers with its permission. The resource `Item` appears with generic paths, `/api/collections/{slug}/items`, `/api/collections/{slug}/items/{id}` and `/api/collection-items`, whose `data` is free JSON. The decorator `Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory` adds, for every collection with a published version, concrete paths with the collection's schema:
 
 | Path | Method | operationId |
 |---|---|---|
@@ -849,13 +1007,13 @@ The operations of `ContentCollection` and `SchemaVersion` appear in the OpenAPI 
 
 `<name>` is the slug with every character outside `A-Z a-z 0-9 _` replaced by `_`; when two slugs give the same name, the later one gets `_` and eight hex digits of its SHA-256 appended, so operationIds never collide. The newest published schema of the collection is the component `CollectionsItemData.<name>`, and the envelope schemas of the concrete operations refer to it for `data`. The schema is taken over as stored, with its key order and empty objects (OpenAPI 3.1 schema objects are JSON Schema 2020-12), except that `1.0` is written as `1` and that internal references are rewritten to the component's position (`#/$defs/a` becomes `#/components/schemas/CollectionsItemData.<name>/$defs/a`), so they resolve inside the document without inlining anything; a `$ref` inside `const`, `default`, `enum`, `examples` or `example` is data and stays.
 
-The concrete list operation also names the query parameters by which the items of that collection can be [filtered and sorted](#filtering-and-sorting-the-list), derived from the same schema version: one per filter of a field, with its type and for an enum the allowed values (`size` and `size[]`), and `order[<field>]` per sortable field. A field with a reserved name appears only there, as `order[page]`. The generic list operation names none of them, because they differ per collection. The parameters are part of the cached document and change with the next published version; a draft changes nothing.
+The concrete list operation also names the query parameters by which the items of that collection can be [filtered and sorted](#filtering-and-sorting-the-list), derived from the same schema version: one per filter of a field, with its type and for an enum the allowed values (`size` and `size[]`), and `order[<field>]` per sortable field. A field with a reserved name appears only there, as `order[page]`. The generic list operation names none of them, because they differ per collection. The parameter `refersTo` is the same for all, so both list operations name it, and `/api/collection-items` names it as required. The parameters are part of the cached document and change with the next published version; a draft changes nothing.
 
 Both kinds of path exist side by side for different readers. The generic paths are the real API Platform operations, valid for every collection, also one created after the document was built. The concrete paths give a client or code generator a typed operation per collection. The routing is the same: a concrete path is served by the generic route. A collection is left out when its slug is not a plain path segment (`A-Z a-z 0-9 . _ ~ -`), when its published schema breaks the rules on size, depth, `$ref`, refused keywords or reference fields (written past the services), or when the concrete path already exists in the document.
 
 ### What a caller finds in the document
 
-The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. A caller with only `collections:item_write` finds these three without `GET`, an anonymous caller normally none of them. The filter and sort parameters belong to `GET`, so only callers who may read the items see them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
+The utils-bundle filters the document by the caller's rights: an operation of the API is shown only to callers with its permission. The concrete paths map to no API Platform operation, so the second decorator `Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory` decides them by the rule in [Permissions per collection](#permissions-per-collection): `GET` is shown to callers who may read the items of the collection, `POST`, `PUT` and `DELETE` to those who may write them. A caller with only `collections:item_write` finds these three without `GET`, an anonymous caller normally none of them. `GET /api/collection-items` belongs to no collection and is shown to every caller with `collections:item_read`. The filter and sort parameters belong to `GET`, so only callers who may read the items see them. The schemas of hidden operations are removed with them, so a hidden collection appears neither with its slug and name nor with its schema; [Limits and known limitations](#limits-and-known-limitations) names the exceptions. `collections:schema_write` makes no difference here.
 
 A client or code generator that needs the concrete paths has to fetch the document with a login that holds these permissions. A document exported on the command line (`api:openapi:export`) has no caller and contains everything.
 
@@ -881,7 +1039,7 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
 - A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
 - Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. Reading an item and sending its data back unchanged with `PUT` can therefore be refused: 422 where the schema demands an object, 400 when `data` itself is empty. Send `{}` at these places. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
-- Filters and sorting use no index: every filtered or sorted request reads all items of the collection.
+- Filters by field and sorting use no index: every such request reads all items of the collection. Only `refersTo` has one.
 - Filters: a number has at most 400 characters and an exponent between -400 and 400, a date with time at most 64 characters and an offset below 16 hours; anything beyond is 400. An item whose date and time PostgreSQL cannot hold counts as one without a value.
 - Sorting: at most 100 fields per request (400).
 - Integers beyond 64 bits are rounded when an item is saved, so a filter for the exact number may not find it.
@@ -894,7 +1052,13 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - Changes of an item have no draft token or other protection against overwriting: the last writer wins.
 - Who holds `collections:item_write` without `collections:item_read` can replace or delete items by a short id without ever having seen them. A 409 tells such a caller that several items start with the digits.
 - `hydra:operation` in the answer of a single item lists `PUT` and `DELETE` also for callers who hold `collections:item_write` but lack the write permission of the collection, because the utils-bundle checks only the permission of the operation. The call itself is 403. The same holds for `POST` in the list. The OpenAPI document shows the concrete operations correctly.
-- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Nothing protects a target from being deleted, and nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical. There is no reverse lookup ("which items reference this target") in the API yet.
+- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical.
+- The protection of targets covers `DELETE` over REST, `ItemWriter::delete()` and entities whose host asks the guard. Every other way passes it by: SQL, DQL, cascades of the database or of Doctrine, and a host that deletes an entity without asking. Nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data.
+- References whose target was deleted with 0.2.0 to 0.5.0 stay as they are. `refersTo` finds the items when the IRI of the target is known.
+- An entity the host only marks as deleted (soft delete) still exists for the bundle, because its row stays: whether it can be referenced depends only on whether API Platform still finds it.
+- The guard looks for the current short names of the resource. When the host renames one, it does not find the references that were saved under the old name.
+- A caller who may delete an item learns from the 409 how many items refer to it, also when they are in collections hidden from the caller, who can then neither find nor change them.
+- The entrypoint of the API (`/api`) names `/api/collection-items` as the list of the resource `Item`, because it is the only one without a variable. A client that follows this link without `refersTo` gets 400.
 - Slugs of hidden collections can still be seen in two places: stored item data keeps the IRIs of its references, which contain the slug, and the `x-collection` of a reference field in a readable schema names its target collection. Neither is hidden or removed; do not put anything confidential into a slug.
 - When two slugs give the same name in the OpenAPI document, the suffix of the later one can hint at a hidden collection with the other slug.
 - A string in a readable schema that starts with `#/components/schemas/` and names the component of a hidden collection keeps that component in the document of every caller who sees the readable schema. The permission to write schemas therefore belongs to trusted people for this reason as well.

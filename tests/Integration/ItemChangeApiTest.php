@@ -222,12 +222,16 @@ final class ItemChangeApiTest extends WebTestCase
     public function testReferenceEntriesFollowTheData(): void
     {
         [$first, $second] = $this->widgets;
+        // As text, .../10 comes before .../9.
+        $related = $this->widgets;
+        sort($related, \SORT_STRING);
+        $both = [['/related/*', $related[0]], ['/related/*', $related[1]]];
         $iri = $this->create('products', ['title' => 'Chair']);
 
         foreach ([
             'added' => [['widget' => $first, 'related' => [$first]], [['/related/*', $first], ['/widget', $first]]],
-            'one more' => [['widget' => $first, 'related' => [$first, $second]], [['/related/*', $first], ['/related/*', $second], ['/widget', $first]]],
-            'swapped' => [['widget' => $second, 'related' => [$second, $first]], [['/related/*', $first], ['/related/*', $second], ['/widget', $second]]],
+            'one more' => [['widget' => $first, 'related' => [$first, $second]], [...$both, ['/widget', $first]]],
+            'swapped' => [['widget' => $second, 'related' => [$second, $first]], [...$both, ['/widget', $second]]],
             'twice' => [['related' => [$first, $first]], [['/related/*', $first]]],
             'null' => [['widget' => null], []],
             'again' => [['widget' => $first], [['/widget', $first]]],
@@ -239,7 +243,7 @@ final class ItemChangeApiTest extends WebTestCase
         }
     }
 
-    public function testDeleteRemovesTheItemAndLeavesWhatRefersToIt(): void
+    public function testDeleteRemovesTheItemAndIsRefusedForWhatIsReferredTo(): void
     {
         $person = $this->create('people', []);
         $owned = $this->create('products', ['title' => 'Chair', 'owner' => $person]);
@@ -257,16 +261,16 @@ final class ItemChangeApiTest extends WebTestCase
             self::assertResponseStatusCodeSame(404, $method);
         }
 
-        // The target of a reference is deleted all the same; the item that refers to it can still be read, and changed without it.
+        // The target of a reference stays until nothing refers to it; more in {@see RestrictDeleteConflictTest}.
+        $before = $this->rows();
         $this->json('DELETE', $person, self::BOTH);
-        self::assertResponseStatusCodeSame(204);
-        self::assertSame($person, $this->json('GET', $owned, self::BOTH)['data']['owner']);
-        self::assertSame([['/owner', $person]], $this->entries());
-        $this->json('PUT', $owned, self::BOTH, self::body(['title' => 'Chair', 'owner' => $person]));
-        self::assertResponseStatusCodeSame(422);
+        self::assertResponseStatusCodeSame(409);
+        self::assertSame($before, $this->rows());
         $this->json('PUT', $owned, self::BOTH, self::body(['title' => 'Chair']));
         self::assertResponseStatusCodeSame(200);
         self::assertSame([], $this->entries());
+        $this->json('DELETE', $person, self::BOTH);
+        self::assertResponseStatusCodeSame(204);
     }
 
     public function testItemThatRefersToItself(): void

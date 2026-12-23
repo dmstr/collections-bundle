@@ -10,12 +10,12 @@ use Symfony\Component\Uid\Uuid;
 
 /**
  * A reference value that resolved to an accepted target: what the reference
- * index stores about it.
+ * index stores about it, and where its row is.
  *
  * - $iri: the canonical IRI, equal to the value in the data;
  * - $type: the API Platform short name of the target (`Item` for items);
- * - $identifier: the single identifier of the target as text (a UUID in
- *   lowercase RFC 4122 form, an integer in decimal);
+ * - $entity: the single identifier of the target, as text for the index,
+ *   and the row to lock while an item with the reference is saved;
  * - $collectionId: the collection of a target item, null for other targets.
  */
 final readonly class ReferenceTarget
@@ -23,7 +23,7 @@ final readonly class ReferenceTarget
     public function __construct(
         public string $iri,
         public string $type,
-        public string $identifier,
+        public EntityIdentifier $entity,
         public ?Uuid $collectionId,
     ) {
     }

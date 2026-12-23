@@ -55,7 +55,7 @@ final class ReferenceIndex
                 $entry->fieldPath,
                 $entry->target->iri,
                 $entry->target->type,
-                $entry->target->identifier,
+                $entry->target->entity->text,
                 $entry->target->collectionId,
             ));
         }
@@ -66,7 +66,7 @@ final class ReferenceIndex
         $collectionId = $row->getTargetCollectionId();
 
         return $row->getTargetType() === $entry->target->type
-            && $row->getTargetIdentifier() === $entry->target->identifier
+            && $row->getTargetIdentifier() === $entry->target->entity->text
             && (null === $collectionId
                 ? null === $entry->target->collectionId
                 : null !== $entry->target->collectionId && $collectionId->equals($entry->target->collectionId));

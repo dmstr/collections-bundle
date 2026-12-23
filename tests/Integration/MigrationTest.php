@@ -11,6 +11,7 @@ use Dmstr\Collections\Migrations\Version20261221130000;
 use Dmstr\Collections\Migrations\Version20261222120000;
 use Dmstr\Collections\Migrations\Version20261222130000;
 use Dmstr\Collections\Migrations\Version20261222140000;
+use Dmstr\Collections\Migrations\Version20261223090000;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -24,7 +25,8 @@ use Symfony\Component\Uid\Uuid;
 /**
  * The bundle migrations run on an empty database, down to the first version
  * and up again, the third one keeps the data of version 0.2.0, the fourth one
- * the collections stored before it, and the fifth one the items.
+ * the collections stored before it, the fifth one the items, and the sixth
+ * one the reference index.
  */
 #[Group('database')]
 final class MigrationTest extends KernelTestCase
@@ -217,6 +219,59 @@ final class MigrationTest extends KernelTestCase
         self::assertSame([], array_values(array_filter($diff, static fn (string $sql): bool => str_contains($sql, 'collections_'))));
     }
 
+    public function testTargetIndexMigrationKeepsTheReferences(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+        TestDatabase::run($kernel, Version20261222140000::class);
+
+        $collection = $this->insertCollection($connection, 'products');
+        $item = Uuid::v7()->toRfc4122();
+        $connection->insert('collections_item', [
+            'id' => $item,
+            'collection_id' => $collection,
+            'schema_version_id' => $this->insertVersion($connection, $collection, 1, 'published', '{"type": "object"}'),
+            'data' => '{}',
+            'created_at' => '2026-12-21 12:00:00+00',
+            'updated_at' => '2026-12-21 12:00:00+00',
+        ]);
+        // Two entries with the same target, one with the longest IRI.
+        foreach (['/widget' => '/api/widgets/1', '/related/*' => '/api/widgets/1', '/other' => '/'.str_repeat('x', 1023)] as $path => $iri) {
+            $connection->insert('collections_item_reference', [
+                'id' => Uuid::v7()->toRfc4122(),
+                'item_id' => $item,
+                'field_path' => $path,
+                'target_iri' => $iri,
+                'target_type' => 'Widget',
+                'target_identifier' => '1',
+            ]);
+        }
+        $references = static fn (): array => $connection->fetchAllAssociative('SELECT * FROM collections_item_reference ORDER BY id');
+        $indexes = static fn (): array => $connection->fetchAllKeyValue(
+            "SELECT indexname, substring(indexdef from ' USING .*') FROM pg_indexes WHERE schemaname = current_schema() AND indexname LIKE 'idx\_collections\_item\_reference\_target%' ORDER BY indexname",
+        );
+        $before = $references();
+        self::assertCount(3, $before);
+        self::assertSame([], $indexes());
+
+        foreach (['up', 'up again'] as $direction) {
+            TestDatabase::run($kernel, 'latest');
+            self::assertSame($before, $references(), $direction);
+            self::assertSame([
+                'idx_collections_item_reference_target' => ' USING btree (target_type, target_identifier)',
+                'idx_collections_item_reference_target_iri' => ' USING btree (target_iri)',
+            ], $indexes(), $direction);
+
+            $entityManager = TestDatabase::entityManager($kernel);
+            $diff = (new SchemaTool($entityManager))->getUpdateSchemaSql($entityManager->getMetadataFactory()->getAllMetadata());
+            self::assertSame([], array_values(array_filter($diff, static fn (string $sql): bool => str_contains($sql, 'collections_'))), $direction);
+
+            TestDatabase::run($kernel, Version20261222140000::class);
+            self::assertSame([$before, []], [$references(), $indexes()], $direction);
+        }
+    }
+
     public function testDryRunOnAnEmptyDatabase(): void
     {
         $kernel = self::bootKernel();
@@ -308,9 +363,9 @@ final class MigrationTest extends KernelTestCase
     /** Every migration of the bundle is executed. */
     private function isExecuted(Connection $connection): bool
     {
-        return 5 === (int) $connection->fetchOne(
-            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?, ?, ?)',
-            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class, Version20261222130000::class, Version20261222140000::class],
+        return 6 === (int) $connection->fetchOne(
+            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?, ?, ?, ?)',
+            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class, Version20261222130000::class, Version20261222140000::class, Version20261223090000::class],
         );
     }
 }

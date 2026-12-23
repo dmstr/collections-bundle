@@ -114,7 +114,7 @@ final class CollectionPermissionsApiTest extends WebTestCase
                 $visible = $readable || ($maintains && !$ofItems);
                 $expected = match (true) {
                     !\in_array($needed, $held, true) => 403,
-                    // The list of collections is never missing, see below.
+                    // The lists over all collections are never missing. For what the one of items holds see RefersToApiTest.
                     !$visible && str_contains($uri, '{slug}') => 404,
                     $ofItems && 'GET' !== $method && !$writable => 403,
                     default => ($maintains ? $withSchemaWrite : $alone)[2],

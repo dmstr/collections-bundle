@@ -11,6 +11,7 @@ use Dmstr\Collections\Doctrine\JsonDateFunction;
 use Dmstr\Collections\Doctrine\JsonDateTimeFunction;
 use Dmstr\Collections\Doctrine\JsonNumberFunction;
 use Dmstr\Collections\Doctrine\JsonTextFunction;
+use Dmstr\Collections\Entity\ItemReference;
 use Doctrine\ORM\QueryBuilder;
 
 /**
@@ -29,10 +30,18 @@ final class ListCriteriaQuery
     /**
      * The order is added to what $queryBuilder has, and is not unique by itself.
      *
-     * @param string $data path of the `jsonb` column with the fields, e.g. `i.data`
+     * @param string $item alias of the {@see \Dmstr\Collections\Entity\Item} in $queryBuilder
      */
-    public static function apply(QueryBuilder $queryBuilder, ListCriteria $criteria, string $data): void
+    public static function apply(QueryBuilder $queryBuilder, ListCriteria $criteria, string $item): void
     {
+        if (null !== $criteria->refersTo) {
+            // Not a join: an item may refer to the same IRI in several fields.
+            $queryBuilder
+                ->andWhere('EXISTS (SELECT reference.id FROM '.ItemReference::class.' reference WHERE reference.item = '.$item.' AND reference.targetIri = :refersTo)')
+                ->setParameter('refersTo', $criteria->refersTo);
+        }
+
+        $data = $item.'.data';
         foreach ($criteria->filters as $index => $filter) {
             $value = ':filterValue'.$index;
             $queryBuilder

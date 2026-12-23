@@ -8,7 +8,7 @@ declare(strict_types=1);
  * A second caller with its own kernel and database connection, started by
  * SecondProcess. It gets one JSON argument and prints one JSON object with
  * the class of the exception (or null), the status of the answer when it was
- * to send a request, and whether its entity manager is still open.
+ * to send a request with its decoded body, and whether its entity manager is still open.
  */
 
 use Dmstr\Collections\Entity\ContentCollection;
@@ -48,7 +48,7 @@ $collection = static fn (string $slug): ContentCollection => $entityManager->get
 $item = static fn (string $id): Item => $entityManager->find(Item::class, $id)
     ?? throw new LogicException('There is no such item.');
 
-$error = $status = null;
+$error = $answer = null;
 try {
     match ($call->operation) {
         'ormChange' => (static function () use ($entityManager, $loaded, $call): void {
@@ -56,14 +56,15 @@ try {
             $entityManager->flush();
         })(),
         'ormRemove' => $entityManager->wrapInTransaction(static fn () => $entityManager->remove($loaded())),
+        'createItem' => $writer()->create($collection($call->arguments[0]), $call->arguments[1]),
         'replaceItem' => $writer()->replace($collection($call->arguments[0]), $call->arguments[1], $call->arguments[2]),
         'updateItem' => $writer()->update($item($call->arguments[0]), $call->arguments[1]),
         'deleteItem' => $writer()->delete($collection($call->arguments[0]), $call->arguments[1]),
-        SecondProcess::REQUEST => $status = $kernel->handle(SecondProcess::request(...$call->arguments))->getStatusCode(),
+        SecondProcess::REQUEST => $answer = $kernel->handle(SecondProcess::request(...$call->arguments)),
         default => LifecycleServices::lifecycle($registry, $invalidator)->{$call->operation}(...$call->arguments),
     };
 } catch (Throwable $e) {
     $error = $e::class;
 }
 
-echo json_encode(['error' => $error, 'open' => $entityManager->isOpen(), 'invalidations' => $invalidator->calls] + (null === $status ? [] : ['status' => $status]), \JSON_THROW_ON_ERROR);
+echo json_encode(['error' => $error, 'open' => $entityManager->isOpen(), 'invalidations' => $invalidator->calls] + (null === $answer ? [] : ['status' => $answer->getStatusCode(), 'body' => json_decode((string) $answer->getContent(), true)]), \JSON_THROW_ON_ERROR);

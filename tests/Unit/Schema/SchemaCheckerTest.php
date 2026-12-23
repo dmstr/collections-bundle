@@ -9,6 +9,8 @@ namespace Dmstr\Collections\Tests\Unit\Schema;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
+use Dmstr\Collections\Reference\ReferenceField;
+use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Schema\InvalidSchemaException;
 use Dmstr\Collections\Schema\MetaSchema;
 use Dmstr\Collections\Schema\SchemaChecker;
@@ -37,6 +39,12 @@ final class SchemaCheckerTest extends TestCase
         yield '$schema with fragment' => ['{"$schema":"https://json-schema.org/draft/2020-12/schema#"}'];
         yield 'reference to an entity' => ['{"properties":{"owner":{"type":"string","format":"iri-reference","x-resource":"User"}}}'];
         yield 'reference to a collection' => ['{"properties":{"page":{"type":["string","null"],"format":"iri-reference","x-collection":"pages"}}}'];
+        yield 'x-on-delete at the root' => [self::onDelete('"restrict"')];
+        yield 'x-on-delete in properties and items' => ['{"properties":{"a/b":'.self::onDelete('"restrict"').',"0":{"items":'.self::onDelete('"restrict"').'},"items":{"properties":{"properties":'.self::onDelete('"restrict"').'}}}}'];
+        yield 'x-on-delete on a reference to a collection' => ['{"properties":{"page":{"type":["string","null"],"format":"iri-reference","x-collection":"pages","x-on-delete":"restrict"}}}'];
+        yield 'property named x-on-delete' => ['{"properties":{"x-on-delete":{"type":"string"}},"required":["x-on-delete"],"$defs":{"x-on-delete":{}},"dependentSchemas":{"x-on-delete":{}}}'];
+        yield 'reference field named x-on-delete' => ['{"properties":{"x-on-delete":'.self::onDelete('"restrict"').'}}'];
+        yield 'x-on-delete in data' => ['{"default":{"x-on-delete":"nullify"},"const":{"x-on-delete":5},"examples":[{"x-on-delete":null}],"not":{"enum":[{"x-on-delete":[]}]},"x-note":{"x-on-delete":"cascade"}}'];
         yield 'unknown format' => ['{"format":"no-such-format"}'];
         yield 'data that looks like a broken schema' => ['{"const":{"type":"nope"},"default":{"minLength":-1},"examples":[{"properties":[]},{"enum":[]},{"$schema":"x"}]}'];
         yield 'unknown keyword' => ['{"x-note":{"type":"nope"}}'];
@@ -160,6 +168,67 @@ final class SchemaCheckerTest extends TestCase
         }
     }
 
+    /**
+     * @return iterable<string, array{string, string}> a value that is not supported
+     */
+    public static function unsupportedOnDelete(): iterable
+    {
+        foreach (['"nullify"', '"cascade"', '"RESTRICT"', '"restrict "', '""', '"'.self::SECRET.'"', 'null', 'true', 'false', '0', '5', '[]', '["restrict"]', '{}', '{"restrict":true}'] as $value) {
+            $field = self::onDelete($value);
+            yield $value.' at the root' => [$field, '/x-on-delete'];
+            yield $value.' in properties' => ['{"properties":{"ok":'.self::onDelete('"restrict"').',"a/b~c":'.$field.'}}', '/properties/a~1b~0c/x-on-delete'];
+            yield $value.' in items' => ['{"properties":{"list":{"items":'.$field.'}}}', '/properties/list/items/x-on-delete'];
+        }
+    }
+
+    #[DataProvider('unsupportedOnDelete')]
+    public function testRefusesOtherValuesOfOnDelete(string $json, string $pointer): void
+    {
+        self::assertRefusedWith($json, $pointer, 'The "x-on-delete" at "'.$pointer.'" must be "restrict"; other values are not supported.');
+    }
+
+    /**
+     * @return iterable<string, array{string, string}> places that are no reference field
+     */
+    public static function misplacedOnDelete(): iterable
+    {
+        foreach (['"restrict"', '"nullify"', 'null'] as $value) {
+            $schema = '{"x-on-delete":'.$value.'}';
+            yield $value.' at the root' => [$schema, '/x-on-delete'];
+            yield $value.' at a string' => ['{"properties":{"a":{"type":"string","x-on-delete":'.$value.'}}}', '/properties/a/x-on-delete'];
+            yield $value.' at an object with a reference field' => ['{"properties":{"a":{"type":"object","x-on-delete":'.$value.',"properties":{"b":'.self::referenceField('User').'}}}}', '/properties/a/x-on-delete'];
+            yield $value.' at the array around the items' => ['{"properties":{"a":{"type":"array","x-on-delete":'.$value.',"items":'.self::onDelete('"restrict"').'}}}', '/properties/a/x-on-delete'];
+            yield $value.' next to $ref' => ['{"$defs":{"a":{"type":"string"}},"properties":{"a":{"$ref":"#/$defs/a","x-on-delete":'.$value.'}}}', '/properties/a/x-on-delete'];
+            foreach (['$defs', 'definitions', 'patternProperties', 'dependentSchemas', 'dependencies'] as $keyword) {
+                yield $value.' in '.$keyword => ['{"'.$keyword.'":{"a":'.$schema.'}}', '/'.$keyword.'/a/x-on-delete'];
+            }
+            foreach (['allOf', 'anyOf', 'oneOf', 'prefixItems'] as $keyword) {
+                yield $value.' in '.$keyword => ['{"'.$keyword.'":[true,'.$schema.']}', '/'.$keyword.'/1/x-on-delete'];
+            }
+            foreach (['if', 'then', 'else', 'not', 'items', 'contains', 'propertyNames', 'additionalProperties', 'unevaluatedItems', 'unevaluatedProperties', 'contentSchema'] as $keyword) {
+                yield $value.' in '.$keyword => ['{"'.$keyword.'":'.$schema.'}', '/'.$keyword.'/x-on-delete'];
+            }
+        }
+    }
+
+    #[DataProvider('misplacedOnDelete')]
+    public function testRefusesOnDeleteElsewhere(string $json, string $pointer): void
+    {
+        self::assertRefusedWith($json, $pointer, 'The "x-on-delete" at "'.$pointer.'" is not allowed: it may stand on a reference field only.');
+    }
+
+    /** The rules also run over published versions, which must keep working with any value. */
+    public function testOnDeleteIsNoRuleForPublishedVersions(): void
+    {
+        $schema = '{"x-on-delete":"cascade","properties":{"a":'.self::onDelete('"nullify"').'}}';
+
+        PublishableSchemaRules::assertPublishable(self::object($schema));
+
+        $scan = (new ReferenceSchemaWalker())->scan(json_decode($schema, true, 512, \JSON_THROW_ON_ERROR));
+        self::assertSame(['/a'], array_map(static fn (ReferenceField $field): string => $field->path(), $scan->fields));
+        self::assertFalse($scan->hasProblems());
+    }
+
     public function testEarlierRulesWinOverTheReferencedResource(): void
     {
         $field = self::referenceField(ContentCollection::SHORT_NAME);
@@ -225,6 +294,11 @@ final class SchemaCheckerTest extends TestCase
             '{"$ref":"#/$defs/0","$defs":{'.implode(',', $steps).',"800":{}}}',
             '{"allOf":['.implode(',', array_fill(0, 21000, '{}')).']}',
             '{"required":'.$names.'}',
+            // As many reference fields with the keyword as fit, below a long name.
+            '{"properties":{"'.str_repeat('x', 200).'":{"properties":{'.implode(',', array_map(
+                static fn (int $i): string => '"'.$i.'":'.self::onDelete('"restrict"'),
+                range(1, 600),
+            )).'}}}}',
         ] as $json) {
             (new SchemaChecker())->check(self::object($json));
         }
@@ -266,6 +340,22 @@ final class SchemaCheckerTest extends TestCase
             return;
         }
         self::fail('Not refused: '.json_encode($schema));
+    }
+
+    private static function assertRefusedWith(string $json, string $pointer, string $message): void
+    {
+        self::assertRefused(self::object($json), $pointer);
+        try {
+            (new SchemaChecker())->check(self::object($json));
+        } catch (InvalidSchemaException $e) {
+            self::assertSame($message, $e->getMessage());
+        }
+    }
+
+    /** A reference field with $value, as JSON, for `x-on-delete`. */
+    private static function onDelete(string $value): string
+    {
+        return '{"type":"string","format":"iri-reference","x-resource":"User","x-on-delete":'.$value.'}';
     }
 
     private static function referenceField(string $resource): string

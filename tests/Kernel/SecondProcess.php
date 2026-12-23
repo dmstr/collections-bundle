@@ -81,7 +81,7 @@ final class SecondProcess
         }, 'wait for a lock');
     }
 
-    /** @return array{error: ?string, open: bool, invalidations: int, status?: int} `status` is that of the answer to a request */
+    /** @return array{error: ?string, open: bool, invalidations: int, status?: int, body?: array<mixed>|null} `status` and `body` are those of the answer to a request */
     public function result(): array
     {
         $this->waitFor(fn (): bool => !$this->isRunning(), 'end');

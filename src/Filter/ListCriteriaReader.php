@@ -7,12 +7,16 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Filter;
 
 use Dmstr\Collections\Entity\ContentCollection;
+use Dmstr\Collections\Lifecycle\CollectionInput;
+use Dmstr\Collections\Reference\ReferenceForm;
 
 /**
  * Reads the filters and the order of an item list from its query parameters:
  *  - `<field>=…`, `<field>[]=…` and `<field>[<operator>]=…` with the
  *    operators the field has ({@see FieldKind::operators()});
- *  - `order[<field>]=asc|desc`, in the order of the request.
+ *  - `order[<field>]=asc|desc`, in the order of the request;
+ *  - `refersTo=<IRI>`, which needs no schema and is never resolved: an IRI
+ *    nothing refers to is a condition no item meets.
  *
  * A parameter that names no field to filter or sort by is ignored. One that
  * does and cannot be applied is refused.
@@ -36,15 +40,74 @@ final class ListCriteriaReader
      */
     public function read(ContentCollection $collection, array $parameters): ListCriteria
     {
+        $parameters = $this->withoutPaging($parameters);
+        $refersTo = self::takeRefersTo($parameters);
+        if ([] === $parameters) {
+            // Paging and references do not need the schema.
+            return new ListCriteria(refersTo: $refersTo);
+        }
+
+        return self::criteria($this->filterFields->for($collection), $parameters, $refersTo);
+    }
+
+    /**
+     * For the list over all collections, which exists only to find what
+     * refers to an IRI, so `refersTo` is required. There is no schema, so
+     * every other parameter means what it does to a collection without
+     * fields.
+     *
+     * @param array<mixed> $parameters as for {@see self::read()}
+     *
+     * @throws InvalidListParameterException
+     */
+    public function readAcrossCollections(array $parameters): ListCriteria
+    {
+        $parameters = $this->withoutPaging($parameters);
+        $refersTo = self::takeRefersTo($parameters)
+            ?? throw new InvalidListParameterException(\sprintf('The parameter "%s" is required.', ReservedParameterNames::REFERS_TO));
+
+        return self::criteria(new FilterFields(), $parameters, $refersTo);
+    }
+
+    /**
+     * @param array<mixed> $parameters
+     *
+     * @return array<mixed>
+     */
+    private function withoutPaging(array $parameters): array
+    {
         foreach ($this->reservedNames->pagination() as $name) {
             unset($parameters[$name]);
         }
-        if ([] === $parameters) {
-            // Paging alone does not need the schema.
-            return new ListCriteria();
+
+        return $parameters;
+    }
+
+    /**
+     * Removes the parameter for references from $parameters. It has the form
+     * every stored reference has ({@see ReferenceForm}); whether it is spelled
+     * canonically is not told.
+     *
+     * @param array<mixed> $parameters
+     */
+    private static function takeRefersTo(array &$parameters): ?string
+    {
+        if (!\array_key_exists(ReservedParameterNames::REFERS_TO, $parameters)) {
+            return null;
         }
 
-        $fields = $this->filterFields->for($collection);
+        $value = $parameters[ReservedParameterNames::REFERS_TO];
+        unset($parameters[ReservedParameterNames::REFERS_TO]);
+        if (!\is_string($value) || !ReferenceForm::matches($value) || !CollectionInput::isText($value)) {
+            throw new InvalidListParameterException(\sprintf('The value of the parameter "%s" must be a single IRI that starts with one "/" and has at most %d bytes.', ReservedParameterNames::REFERS_TO, ReferenceForm::MAX_LENGTH));
+        }
+
+        return $value;
+    }
+
+    /** @param array<mixed> $parameters */
+    private static function criteria(FilterFields $fields, array $parameters, ?string $refersTo): ListCriteria
+    {
         $filters = [];
         $orders = [];
         foreach ($parameters as $name => $value) {
@@ -58,7 +121,7 @@ final class ListCriteriaReader
             }
         }
 
-        return new ListCriteria($filters, $orders);
+        return new ListCriteria($filters, $orders, $refersTo);
     }
 
     /** @return list<FieldFilter> */

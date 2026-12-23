@@ -10,6 +10,7 @@ use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
+use Dmstr\Collections\Reference\ReferenceField;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Opis\JsonSchema\Exceptions\InvalidKeywordException;
 use Opis\JsonSchema\Exceptions\SchemaException;
@@ -31,16 +32,19 @@ use Opis\JsonSchema\ValidationContext;
  *  3. no reference field names a collection or a schema version as its
  *     resource: references are not checked for permissions, so the answer
  *     would tell whether an unpublished collection or a draft exists;
- *  4. `$schema` stands at the root only and names draft 2020-12. opis takes
+ *  4. `x-on-delete` stands on a reference field only and is `restrict`.
+ *     Checked here and not in the rules, which also run over published
+ *     versions: one with another value must keep its reference fields;
+ *  5. `$schema` stands at the root only and names draft 2020-12. opis takes
  *     any other value without complaint, and switches the dialect for some;
- *  5. every `$ref` points to a place where a schema stands. A reference to,
+ *  6. every `$ref` points to a place where a schema stands. A reference to,
  *     say, `#/const` would apply a value that no later step looks at;
- *  6. no reference cycle that stays at one place of the data
+ *  7. no reference cycle that stays at one place of the data
  *     ({@see SchemaPositions::findReferenceCycle()}), before opis sees the
  *     schema, because it would not survive one;
- *  7. the official meta-schema ({@see MetaSchema}), which reports errors at
+ *  8. the official meta-schema ({@see MetaSchema}), which reports errors at
  *     any depth;
- *  8. opis compiles every subschema. It is stricter than the meta-schema in
+ *  9. opis compiles every subschema. It is stricter than the meta-schema in
  *     a few places (`minLength: 1.0`, `enum: []`) and compiles subschemas
  *     lazily, so without this step such a schema fails at the first item.
  *
@@ -50,6 +54,12 @@ use Opis\JsonSchema\ValidationContext;
  */
 final class SchemaChecker
 {
+    /** Says on a reference field what the deletion of its target does. */
+    private const string ON_DELETE = 'x-on-delete';
+
+    /** The target cannot be deleted as long as an item refers to it; the only value so far. */
+    private const string ON_DELETE_RESTRICT = 'restrict';
+
     /** Longest list of names handed to opis, see {@see self::checkNameLists()}. */
     private const int NAME_LIST_LENGTH = 32;
 
@@ -79,9 +89,11 @@ final class SchemaChecker
     {
         $copy = self::copy($schema);
         self::checkRules($copy);
-        self::checkReferencedResources($copy);
+        $fields = self::referenceFields($copy);
+        self::checkReferencedResources($fields);
 
         $positions = new SchemaPositions($copy);
+        self::checkOnDelete($copy, $fields, $positions);
         self::checkDialect($positions);
         self::checkReferenceTargets($copy, $positions);
 
@@ -121,19 +133,70 @@ final class SchemaChecker
         }
     }
 
-    /** Only for a schema that passed {@see self::checkRules()}, so every reference field is well-formed. */
-    private static function checkReferencedResources(\stdClass $schema): void
+    /**
+     * Only for a schema that passed {@see self::checkRules()}, so every reference field is well-formed.
+     *
+     * @return list<ReferenceField>
+     */
+    private static function referenceFields(\stdClass $schema): array
     {
-        foreach ((new ReferenceSchemaWalker())->scan(SchemaJson::decodeArray(SchemaJson::encode($schema)))->fields as $field) {
+        return (new ReferenceSchemaWalker())->scan(SchemaJson::decodeArray(SchemaJson::encode($schema)))->fields;
+    }
+
+    /** @param list<ReferenceField> $fields */
+    private static function checkReferencedResources(array $fields): void
+    {
+        foreach ($fields as $field) {
             if (!\in_array($field->resource, [ContentCollection::SHORT_NAME, SchemaVersion::SHORT_NAME], true)) {
                 continue;
             }
-            $pointer = implode('', array_map(
-                static fn (?string $segment): string => SchemaPointer::fromSegments(null === $segment ? ['items'] : ['properties', $segment]),
-                $field->segments,
-            ));
+            $pointer = SchemaPointer::fromSegments(self::schemaSegments($field));
 
             throw new InvalidSchemaException(\sprintf('The reference field at "%s" names the resource "%s", which cannot be referenced.', $pointer, $field->resource), $pointer);
+        }
+    }
+
+    /**
+     * The way from the root of the schema to the reference field.
+     *
+     * @return list<string>
+     */
+    private static function schemaSegments(ReferenceField $field): array
+    {
+        $segments = [];
+        foreach ($field->segments as $segment) {
+            array_push($segments, ...(null === $segment ? ['items'] : ['properties', $segment]));
+        }
+
+        return $segments;
+    }
+
+    /** @param list<ReferenceField> $fields */
+    private static function checkOnDelete(\stdClass $root, array $fields, SchemaPositions $positions): void
+    {
+        // Compared as objects: a pointer for each position would need far more memory than the schema itself.
+        $referenceFields = new \SplObjectStorage();
+        foreach ($fields as $field) {
+            $schema = SchemaPointer::find($root, self::schemaSegments($field));
+            if ($schema instanceof \stdClass) {
+                $referenceFields->offsetSet($schema);
+            }
+        }
+
+        foreach ($positions->schemas() as $position => $schema) {
+            if (!property_exists($schema, self::ON_DELETE)) {
+                continue;
+            }
+            if (!$referenceFields->offsetExists($schema)) {
+                $pointer = $positions->pointer($position, self::ON_DELETE);
+
+                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" is not allowed: it may stand on a reference field only.', self::ON_DELETE, $pointer), $pointer);
+            }
+            if (self::ON_DELETE_RESTRICT !== $schema->{self::ON_DELETE}) {
+                $pointer = $positions->pointer($position, self::ON_DELETE);
+
+                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" must be "%s"; other values are not supported.', self::ON_DELETE, $pointer, self::ON_DELETE_RESTRICT), $pointer);
+            }
         }
     }
 

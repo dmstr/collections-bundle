@@ -61,7 +61,8 @@ use Dmstr\Collections\Schema\SchemaKeywords;
  *    0.2.0 stored `{}` that way. Every other empty array is one.
  * The list operation also names the query parameters by which the items of
  * this collection can be filtered and sorted, as {@see FilterFieldReader}
- * derives them from the same schema; the generic one cannot know them.
+ * derives them from the same schema; the generic one cannot know them. The
+ * parameter `refersTo` is the same for all and comes with the copy.
  *
  * A published schema that breaks {@see PublishableSchemaRules} (published
  * past the publisher) or cannot be read and a slug that is not a plain path segment
@@ -121,7 +122,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
         'list' => self::DETAILS_READ,
         'create' => 'The data must match schema version %d, the newest published one.',
         'replace' => 'The whole content is replaced and must match schema version %d, the newest published one, to which an outdated item is lifted. An item that does not exist is not created.',
-        'delete' => 'Items that refer to it are not changed.',
+        'delete' => Item::DELETE_DESCRIPTION,
     ];
 
     private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`).';

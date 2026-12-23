@@ -31,11 +31,14 @@ use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory;
 use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
+use Dmstr\Collections\Reference\BlockerFinder;
+use Dmstr\Collections\Reference\CollectionReferenceGuard;
 use Dmstr\Collections\Reference\ReferenceChecker;
 use Dmstr\Collections\Reference\ReferenceIndex;
 use Dmstr\Collections\Reference\ReferenceResolver;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Dmstr\Collections\Reference\ReferenceValueExtractor;
+use Dmstr\Collections\Reference\TargetLocks;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Schema\SchemaChecker;
 use Dmstr\Collections\Security\CollectionAccess;
@@ -86,6 +89,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
  *    path of items, which checks reference fields ({@see ReferenceChecker})
  *    and keeps the reference index ({@see ReferenceIndex});
+ *  - the {@see CollectionReferenceGuard}, which tells a host whether items
+ *    refer to an entity it is about to delete;
  *  - the API resource `ContentCollection` below `/collections` with its
  *    provider and processor; what a caller sees of collections, schema
  *    versions and items is decided by {@see VisibleCollections};
@@ -174,6 +179,13 @@ final class CollectionsBundle extends AbstractBundle
                 service('security.authorization_checker'),
             ]);
         $services->set(ReferenceIndex::class);
+        $services->set(TargetLocks::class)
+            ->args([service('doctrine')]);
+        // What refers to something about to be deleted, for items and for the host.
+        $services->set(BlockerFinder::class)
+            ->args([service(VisibleCollections::class), service(CollectionAccess::class), service('api_platform.iri_converter')]);
+        $services->set(CollectionReferenceGuard::class)
+            ->args([service('doctrine'), service(ReferenceResolver::class), service(BlockerFinder::class)]);
 
         // The one save path of items.
         $services->set(ItemWriter::class)
@@ -183,6 +195,8 @@ final class CollectionsBundle extends AbstractBundle
                 service(ItemDataValidator::class),
                 service(ReferenceChecker::class),
                 service(ReferenceIndex::class),
+                service(TargetLocks::class),
+                service(BlockerFinder::class),
             ]);
 
         // What the API shows of collections, the same for every resource.

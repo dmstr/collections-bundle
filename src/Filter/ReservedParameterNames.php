@@ -9,15 +9,18 @@ namespace Dmstr\Collections\Filter;
 use ApiPlatform\State\Pagination\Pagination;
 
 /**
- * The query parameters a list has whatever its schema: the one for sorting
- * and those of API Platform's pagination, under the names the host gave
- * them. All four pagination names count, also while the host has the option
- * turned off, so that turning it on changes no filter.
+ * The query parameters a list has whatever its schema: the one for sorting,
+ * the one for references and those of API Platform's pagination, under the
+ * names the host gave them. All four pagination names count, also while the
+ * host has the option turned off, so that turning it on changes no filter.
  */
 final class ReservedParameterNames
 {
     /** The parameter for sorting: `order[<field>]=asc|desc`. */
     public const string ORDER = 'order';
+
+    /** The parameter for the items that refer to something: `refersTo=<IRI>`. */
+    public const string REFERS_TO = 'refersTo';
 
     private const array PAGINATION_OPTIONS = [
         'page_parameter_name',
@@ -42,6 +45,6 @@ final class ReservedParameterNames
     /** Whether a field called $name cannot be a filter, because the parameter means something else. */
     public function contains(string $name): bool
     {
-        return self::ORDER === $name || \in_array($name, $this->pagination(), true);
+        return self::ORDER === $name || self::REFERS_TO === $name || \in_array($name, $this->pagination(), true);
     }
 }
