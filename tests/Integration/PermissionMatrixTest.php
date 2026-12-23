@@ -78,6 +78,8 @@ final class PermissionMatrixTest extends WebTestCase
         yield SchemaVersion::OPERATION_PUBLISH => ['POST', $versions.'/{number}/publish', '{"draftToken": "{token}"}', self::PUBLISH, [404, 404, 200], [404, 200, 200]];
 
         yield Item::OPERATION_LIST => ['GET', $items, null, self::READ, [404, 404, 200], [404, 200, 200]];
+        // Over all collections, so no slug can be missing.
+        yield Item::OPERATION_REFERENCE_LIST => ['GET', '/api/collection-items?refersTo=/api/widgets/1', null, self::READ, [200, 200, 200], [200, 200, 200]];
         yield Item::OPERATION_GET => ['GET', $items.'/{id}', null, self::READ, [404, 404, 200], [404, 200, 200]];
         yield Item::OPERATION_CREATE => ['POST', $items, '{"data": {}}', self::ITEM_WRITE, [404, 404, 201], [404, 422, 201]];
         // Not the stored data, which would change nothing.
@@ -163,7 +165,7 @@ final class PermissionMatrixTest extends WebTestCase
         }
 
         self::assertEqualsCanonicalizing(
-            array_values(preg_grep('/^collections_(item|collection|schema_version)_/', $names) ?: []),
+            array_values(preg_grep('/^collections_(item|collection|schema_version|reference)_/', $names) ?: []),
             array_values(array_diff(array_keys(iterator_to_array(self::operations())), [SchemaVersion::OPERATION_GET.' of the draft'])),
         );
     }

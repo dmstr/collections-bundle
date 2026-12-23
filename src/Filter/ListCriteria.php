@@ -12,10 +12,12 @@ final readonly class ListCriteria
     /**
      * @param list<FieldFilter> $filters
      * @param list<FieldOrder>  $orders
+     * @param string|null       $refersTo the canonical IRI the items must refer to, null for any item
      */
     public function __construct(
         public array $filters = [],
         public array $orders = [],
+        public ?string $refersTo = null,
     ) {
     }
 }

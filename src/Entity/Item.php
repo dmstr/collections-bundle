@@ -15,7 +15,10 @@ use ApiPlatform\Metadata\Link;
 use ApiPlatform\Metadata\Post;
 use ApiPlatform\Metadata\Put;
 use ApiPlatform\OpenApi\Model\Operation as OpenApiOperation;
+use ApiPlatform\OpenApi\Model\Parameter;
 use ApiPlatform\OpenApi\Model\Response;
+use Dmstr\Collections\Filter\ReservedParameterNames;
+use Dmstr\Collections\Reference\ReferenceForm;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemChangeProcessor;
 use Dmstr\Collections\State\ItemCreateProcessor;
@@ -41,6 +44,9 @@ use Symfony\Component\Uid\Uuid;
  * The id may be shortened to its first 8 or more hexadecimal digits in the
  * URI of a request, never in an IRI that is stored or sent as reference
  * ({@see \Dmstr\Collections\Item\ItemIdPrefix}).
+ *
+ * `/collection-items` lists the items of all readable collections that refer
+ * to an IRI. It is no way to reach a single item, whose IRI keeps the slug.
  *
  * The output is an envelope of exactly five fields besides `@id` and `@type`,
  * all of them always present:
@@ -74,11 +80,31 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: [
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
             ],
+            // Only described: declared as parameter of the operation, it would
+            // be checked before the provider knows whether the collection is visible.
+            openapi: new OpenApiOperation(parameters: [
+                new Parameter(ReservedParameterNames::REFERS_TO, 'query', self::REFERS_TO_DESCRIPTION, schema: self::REFERS_TO_SCHEMA),
+            ]),
             security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
             // The filters depend on the collection, so the operation cannot
             // declare them; a host's strict validation would refuse them all.
             strictQueryParameterValidation: false,
             name: self::OPERATION_LIST,
+        ),
+        new GetCollection(
+            uriTemplate: '/collection-items',
+            openapi: new OpenApiOperation(
+                responses: [400 => new Response('`refersTo` is missing or is no IRI.')],
+                summary: 'Retrieves the items of all collections that refer to an IRI.',
+                description: 'Only items of collections the caller may read are listed and counted. They are sorted by their age, the oldest first.',
+                parameters: [
+                    new Parameter(ReservedParameterNames::REFERS_TO, 'query', self::REFERS_TO_DESCRIPTION, required: true, schema: self::REFERS_TO_SCHEMA),
+                ],
+            ),
+            security: "is_granted('".CollectionsPermissions::ITEM_READ."')",
+            // Described only, as above.
+            strictQueryParameterValidation: false,
+            name: self::OPERATION_REFERENCE_LIST,
         ),
         new Post(
             uriTemplate: '/collections/{slug}/items',
@@ -156,6 +182,9 @@ class Item
     public const string OPERATION_REPLACE = 'collections_item_replace';
     public const string OPERATION_DELETE = 'collections_item_delete';
 
+    /** The list over all collections; not `collections_item_…`, which are the operations below a slug. */
+    public const string OPERATION_REFERENCE_LIST = 'collections_reference_list';
+
     /** Serialization group of the envelope ({@see self} docblock). */
     public const string GROUP_READ = 'collections:item:read';
 
@@ -169,6 +198,8 @@ class Item
     private const string ID_DESCRIPTION = 'The UUID of the item, or its first 8 or more hexadecimal digits when no other item of the collection starts with them.';
     private const string AMBIGUOUS_ID = 'The id is shortened, and several items of the collection start with it.';
     private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or other items refer to the item: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference.';
+    private const string REFERS_TO_DESCRIPTION = 'Only items that refer to this IRI, spelled as in the data of the items. It is not resolved: one that nothing refers to gives an empty list.';
+    private const array REFERS_TO_SCHEMA = ['type' => 'string', 'format' => 'iri-reference', 'maxLength' => ReferenceForm::MAX_LENGTH];
     private const string TOO_LARGE = 'The request body is larger than 64 KiB.';
 
     #[ORM\Id]

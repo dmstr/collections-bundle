@@ -17,10 +17,10 @@ final class ReservedParameterNamesTest extends TestCase
         $names = new ReservedParameterNames(new Pagination());
 
         self::assertSame(['page', 'itemsPerPage', 'pagination', 'partial'], $names->pagination());
-        foreach (['page', 'itemsPerPage', 'pagination', 'partial', 'order'] as $name) {
+        foreach (['page', 'itemsPerPage', 'pagination', 'partial', 'order', 'refersTo'] as $name) {
             self::assertTrue($names->contains($name), $name);
         }
-        foreach (['Page', 'title', '0', ''] as $name) {
+        foreach (['Page', 'refersto', 'title', '0', ''] as $name) {
             self::assertFalse($names->contains($name), $name);
         }
     }

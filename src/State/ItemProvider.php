@@ -48,6 +48,9 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
  *   than an empty list, so a client tells a missing collection from an empty
  *   one. A filter that cannot be applied is 400, but only once the collection
  *   is known to be visible, so it never tells of a hidden one.
+ * - Collection without a slug (`GET /collection-items`): the items of every
+ *   collection that refer to the IRI in `refersTo`, which is required (400),
+ *   oldest first. Items of hidden collections are neither listed nor counted.
  * - Every other method: API Platform reads before it writes when the URI has
  *   variables, so this returns the collection of the slug (404 when unknown
  *   or hidden) for {@see ItemCreateProcessor} and {@see ItemChangeProcessor}.
@@ -78,7 +81,9 @@ final class ItemProvider implements ProviderInterface
         }
 
         if ($operation instanceof CollectionOperationInterface) {
-            $collection = $this->collections->findForItems($slug) ?? throw HttpRefusal::notFound();
+            $collection = Item::OPERATION_REFERENCE_LIST === $operation->getName()
+                ? null
+                : $this->collections->findForItems($slug) ?? throw HttpRefusal::notFound();
             $page = $this->list($collection, $operation, $context);
             $this->statusLoader->load($page);
 
@@ -127,14 +132,18 @@ final class ItemProvider implements ProviderInterface
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param ContentCollection|null $collection null for the items of all collections that refer to an IRI
+     * @param array<string, mixed>   $context
      *
      * @return Paginator<Item>|list<Item>
      */
-    private function list(ContentCollection $collection, Operation $operation, array $context): Paginator|array
+    private function list(?ContentCollection $collection, Operation $operation, array $context): Paginator|array
     {
         try {
-            $criteria = $this->criteriaReader->read($collection, $context['filters'] ?? []);
+            $parameters = $context['filters'] ?? [];
+            $criteria = null === $collection
+                ? $this->criteriaReader->readAcrossCollections($parameters)
+                : $this->criteriaReader->read($collection, $parameters);
         } catch (InvalidListParameterException $e) {
             throw new BadRequestHttpException($e->getMessage());
         }
@@ -143,10 +152,14 @@ final class ItemProvider implements ProviderInterface
             ->select('i', 'v')
             ->from(Item::class, 'i')
             ->join('i.collection', 'c')
-            ->join('i.schemaVersion', 'v')
-            ->where('i.collection = :collection')
-            ->setParameter('collection', $collection);
-        ListCriteriaQuery::apply($queryBuilder, $criteria, 'i.data');
+            ->join('i.schemaVersion', 'v');
+        if (null === $collection) {
+            // The IRI of an item needs the slug, which would cost a query per collection.
+            $queryBuilder->addSelect('c');
+        } else {
+            $queryBuilder->where('i.collection = :collection')->setParameter('collection', $collection);
+        }
+        ListCriteriaQuery::apply($queryBuilder, $criteria, 'i');
         // UUID v7 ids sort by creation time; last, they make every order unique.
         $queryBuilder->addOrderBy('i.id', 'ASC');
 

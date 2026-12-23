@@ -61,7 +61,8 @@ use Dmstr\Collections\Schema\SchemaKeywords;
  *    0.2.0 stored `{}` that way. Every other empty array is one.
  * The list operation also names the query parameters by which the items of
  * this collection can be filtered and sorted, as {@see FilterFieldReader}
- * derives them from the same schema; the generic one cannot know them.
+ * derives them from the same schema; the generic one cannot know them. The
+ * parameter `refersTo` is the same for all and comes with the copy.
  *
  * A published schema that breaks {@see PublishableSchemaRules} (published
  * past the publisher) or cannot be read and a slug that is not a plain path segment

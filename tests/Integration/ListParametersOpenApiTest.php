@@ -8,6 +8,7 @@ namespace Dmstr\Collections\Tests\Integration;
 
 use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentCache;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
+use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Filter\FilterOperator;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Tests\Kernel\ApiRequests;
@@ -33,6 +34,7 @@ final class ListParametersOpenApiTest extends WebTestCase
     private const string READ = CollectionsPermissions::ITEM_READ;
     private const string LIST = '/api/collections/things/items';
     private const string GENERIC_LIST = '/api/collections/{slug}/items';
+    private const string REFERENCE_LIST = '/api/collection-items';
 
     private const array ORDER = ['type' => 'string', 'enum' => ['asc', 'desc']];
 
@@ -49,6 +51,7 @@ final class ListParametersOpenApiTest extends WebTestCase
                 "stock": {"type": "integer"},
                 "active": {"type": "boolean"},
                 "page": {"type": "string"},
+                "refersTo": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "meta": {"type": "object"},
                 "mixed": {"type": ["string", "number"]},
@@ -104,6 +107,7 @@ final class ListParametersOpenApiTest extends WebTestCase
             'order[price]' => self::ORDER,
             'order[stock]' => self::ORDER,
             'order[page]' => self::ORDER,
+            'order[refersTo]' => self::ORDER,
         ], $this->fieldParameters($this->document()));
     }
 
@@ -116,6 +120,7 @@ final class ListParametersOpenApiTest extends WebTestCase
         $places = array_map(static fn (array $parameter): string => $parameter['in'].' '.$parameter['name'], $parameters);
         self::assertSame(array_unique($places), $places);
         self::assertContains('query page', $places);
+        self::assertContains('query refersTo', $places);
         foreach ($parameters as $parameter) {
             self::assertSame('query', $parameter['in']);
             self::assertFalse($parameter['required'] ?? false, $parameter['name']);
@@ -128,6 +133,33 @@ final class ListParametersOpenApiTest extends WebTestCase
         // The other operations of the collection have no such parameters.
         self::assertSame([], $document['paths'][self::LIST]['post']['parameters'] ?? []);
         self::assertSame(['id'], array_column($document['paths'][self::LIST.'/{id}']['get']['parameters'], 'name'));
+    }
+
+    /** The list over all collections belongs to none: it stays as it is and is shown to whoever may read items. */
+    public function testReferenceListIsNoOperationOfACollection(): void
+    {
+        $before = $this->document()['paths'][self::REFERENCE_LIST];
+        $this->publish(self::SCHEMA);
+        $document = $this->document();
+
+        self::assertSame($before, $document['paths'][self::REFERENCE_LIST]);
+        self::assertSame(['get'], array_keys($before));
+        self::assertSame(Item::OPERATION_REFERENCE_LIST, $before['get']['operationId']);
+        self::assertSame(['refersTo', 'page'], array_column($before['get']['parameters'], 'name'));
+        self::assertSame([true, false], array_column($before['get']['parameters'], 'required'));
+        self::assertArrayHasKey(400, $before['get']['responses']);
+        self::assertSame($before['get']['parameters'][0]['schema'], array_column($document['paths'][self::LIST]['get']['parameters'], 'schema', 'name')['refersTo']);
+
+        // The permission of a collection does not matter, that of the operation does.
+        $this->assign('things', TestKernel::HOST_RECIPES_READ);
+        $document = $this->document();
+        self::assertSame($before, $document['paths'][self::REFERENCE_LIST]);
+        self::assertArrayNotHasKey(self::LIST, $document['paths']);
+        foreach (['', CollectionsPermissions::ITEM_WRITE, CollectionsPermissions::SCHEMA_WRITE] as $permissions) {
+            $paths = $this->document($permissions)['paths'];
+            self::assertArrayNotHasKey(self::REFERENCE_LIST, $paths);
+            self::assertArrayNotHasKey('get', $paths[self::GENERIC_LIST] ?? []);
+        }
     }
 
     /** Every declared parameter has an effect, and every one that has an effect is declared. */
@@ -148,7 +180,7 @@ final class ListParametersOpenApiTest extends WebTestCase
             'either' => ['{"oneOf": [{"type": "string"}]}', 'x', 'y'],
             'none' => ['true', 'x', 'y'],
         ];
-        foreach (['x.y', 'a b', 'größe', '"', '%', '&=+#', '5', 'a[b', ' ', 'page', 'order', 'itemsPerPage', 'pagination', 'partial'] as $name) {
+        foreach (['x.y', 'a b', 'größe', '"', '%', '&=+#', '5', 'a[b', ' ', 'page', 'order', 'refersTo', 'itemsPerPage', 'pagination', 'partial'] as $name) {
             $fields[$name] = ['{"type": "string"}', 'x', 'y'];
         }
         $members = [];
@@ -167,8 +199,8 @@ final class ListParametersOpenApiTest extends WebTestCase
         foreach ($fields as $name => [, $a, $b]) {
             $values = array_map(static fn (mixed $value): string => \is_string($value) ? $value : (string) json_encode($value), [$a, $b]);
             $candidates = ['order['.$name.']' => ['asc', 'desc']];
-            // These mean paging or sorting as such, whatever the schema.
-            if (!\in_array($name, ['page', 'order', 'itemsPerPage', 'pagination', 'partial'], true)) {
+            // These mean paging, sorting or references as such, whatever the schema.
+            if (!\in_array($name, ['page', 'order', 'refersTo', 'itemsPerPage', 'pagination', 'partial'], true)) {
                 foreach (FilterOperator::cases() as $operator) {
                     $candidates[$operator->parameterName((string) $name)] = $values;
                 }
@@ -198,7 +230,7 @@ final class ListParametersOpenApiTest extends WebTestCase
 
         $names = array_column($this->document()['paths'][self::LIST]['get']['parameters'], 'name');
 
-        self::assertSame(['p', 'size', 'page', 'page[contains]', 'order[page]', 'order[p]', 'order[size]'], $names);
+        self::assertSame(['refersTo', 'p', 'size', 'page', 'page[contains]', 'order[page]', 'order[p]', 'order[size]'], $names);
     }
 
     public function testParametersFollowTheNewestPublishedVersion(): void
