@@ -89,10 +89,13 @@ final class OutdatedItemWriteTest extends WebTestCase
         self::assertEquals($data, $answer['data']);
         self::assertSame([3, ...self::VALID], $this->state($id));
         self::assertEquals($data, $this->json('GET', self::ITEMS.'/'.$id, self::BOTH)['data']);
+        // As text, .../10 comes before .../9.
+        $related = $this->widgets;
+        sort($related, \SORT_STRING);
         self::assertSame(
             $same
                 ? [['/related/*', $this->widgets[0]], ['/widget', $this->widgets[0]]]
-                : [['/related/*', $this->widgets[0]], ['/related/*', $this->widgets[1]], ['/widget', $this->widgets[1]]],
+                : [['/related/*', $related[0]], ['/related/*', $related[1]], ['/widget', $this->widgets[1]]],
             $this->entries(),
         );
     }

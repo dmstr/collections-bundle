@@ -222,12 +222,16 @@ final class ItemChangeApiTest extends WebTestCase
     public function testReferenceEntriesFollowTheData(): void
     {
         [$first, $second] = $this->widgets;
+        // As text, .../10 comes before .../9.
+        $related = $this->widgets;
+        sort($related, \SORT_STRING);
+        $both = [['/related/*', $related[0]], ['/related/*', $related[1]]];
         $iri = $this->create('products', ['title' => 'Chair']);
 
         foreach ([
             'added' => [['widget' => $first, 'related' => [$first]], [['/related/*', $first], ['/widget', $first]]],
-            'one more' => [['widget' => $first, 'related' => [$first, $second]], [['/related/*', $first], ['/related/*', $second], ['/widget', $first]]],
-            'swapped' => [['widget' => $second, 'related' => [$second, $first]], [['/related/*', $first], ['/related/*', $second], ['/widget', $second]]],
+            'one more' => [['widget' => $first, 'related' => [$first, $second]], [...$both, ['/widget', $first]]],
+            'swapped' => [['widget' => $second, 'related' => [$second, $first]], [...$both, ['/widget', $second]]],
             'twice' => [['related' => [$first, $first]], [['/related/*', $first]]],
             'null' => [['widget' => null], []],
             'again' => [['widget' => $first], [['/widget', $first]]],
