@@ -6,6 +6,37 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+What items refer to is protected from being deleted, and the items that refer to something can be found. What a host has to do:
+
+- Run the new migration before the new code serves requests.
+- Tell clients that deleting an item can now answer 409, and check whether a schema has a field called `refersTo` or uses the keyword `x-on-delete` (see "Changed").
+- Ask the `CollectionReferenceGuard` wherever the host deletes entities that items can refer to; without that they are as unprotected as before (README, "Protecting entities of the host").
+- Check that the database user holds the privilege `UPDATE` on the tables of these entities, because saving an item now locks the rows it refers to.
+
+### Added
+
+- The parameter `refersTo=<IRI>` of `GET /collections/{slug}/items` finds the items that refer to an entity or an item, together with filters, `order` and paging. The IRI is compared as stored and never resolved, so another spelling or an unknown target gives an empty list. A value that cannot be a reference is 400.
+- `GET /collection-items?refersTo=<IRI>` (`collections_reference_list`) does the same over all collections. It needs `collections:item_read`, lists and counts only the items the caller may read, also for callers with `collections:schema_write`, and answers 400 without the parameter. It has no filters by field and no sorting.
+- `CollectionReferenceGuard`, a service that tells a host inside its transaction whether items refer to an entity it is about to delete. The result has the readable items, the number of all, and `toHttpException()` for the same 409 the bundle answers for an item. The guard locks the row of the entity and executes nothing.
+- The keyword `x-on-delete` on a reference field, with `restrict` as its only value, which is also what a field without it does.
+- `ItemReferencedException`, the refusal of `ItemWriter::delete()`, with the items that refer to the one to delete.
+- The migration `Version20261223090000`: two indexes on `collections_item_reference`, by target type and identifier and by target IRI. Saving items waits while they are built. Migrating down drops them.
+
+### Changed
+
+- **BREAKING** `DELETE /collections/{slug}/items/{id}` and `ItemWriter::delete()` refuse to delete an item that other items refer to. The answer is 409 with `blockers`, at most 20 of the items the caller may read, each with its IRI, the slug of its collection and the fields, and `totalBlockers`, the number of all, also those the caller may not read. Until now the item was deleted and the references led nowhere. A client has to remove the references first. A reference of the item to itself does not count.
+- **BREAKING** `refersTo` is a reserved name in the list of items: a field called that can no longer be filtered, only sorted by (`order[refersTo]`). The parameter, ignored so far when no field had that name, now filters by reference and answers 400 for a value that cannot be one.
+- **BREAKING** A draft with another `x-on-delete` than `restrict`, or with the keyword anywhere but on a reference field, is refused when it is saved and when it is published. Until now it was an unknown keyword and allowed. This includes a draft created as a copy of a published version with such a keyword, and a stored draft that is to be published; send a corrected schema. Published versions stay as they are and behave like `restrict`.
+- **BREAKING** The constructor of `ItemWriter` has changed. Get the service from the container instead of creating it.
+- Saving an item locks the rows of everything it refers to until its transaction ends, entities of the host included. A `DELETE`, a `SELECT … FOR UPDATE` and a change of a column in a unique index of such a row wait for it; ordinary updates do not. An entity mapped to a view with `GROUP BY` cannot be locked, so an item that refers to it can no longer be saved.
+- The entrypoint of the API lists `item: /api/collection-items` (with the route prefix of the host), which answers 400 without `refersTo`.
+
+### Fixed
+
+- A target that is deleted while an item that refers to it is being saved no longer leaves a reference that leads nowhere: the save is refused with 422, or the deletion with 409. For entities of the host this needs the guard.
+
 ## [0.5.0] - 2026-12-22
 
 The items of a collection can be filtered and sorted by the fields of its schema, and the OpenAPI document names the parameters. There is no migration and nothing to configure. Check whether clients send query parameters to the list of items that it ignored so far (see "Changed").
@@ -140,7 +171,8 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.5.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.6.0...HEAD
+[0.6.0]: https://github.com/dmstr/collections-bundle/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/dmstr/collections-bundle/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/dmstr/collections-bundle/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/dmstr/collections-bundle/compare/0.2.0...0.3.0
