@@ -90,10 +90,13 @@ final class ItemWriter
         [$version, $entries] = $this->check($collection, $data);
 
         $item = new Item($collection, $version, self::toArray($data));
-        $this->entityManager()->wrapInTransaction(function (EntityManagerInterface $entityManager) use ($item, $entries): void {
+        $this->transactional(function (EntityManagerInterface $entityManager) use ($item, $entries): Item {
             $entityManager->persist($item);
             $entityManager->flush();
             $this->referenceIndex->sync($entityManager, $item, $entries, true);
+            $entityManager->flush();
+
+            return $item;
         });
 
         return $item;

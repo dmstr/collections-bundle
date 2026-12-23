@@ -22,7 +22,7 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  *     as a whole (path `data`); every non-null value at a reference field
  *     counts, duplicates and values of the wrong type included. Then every
  *     string longer than {@see self::MAX_LENGTH} bytes is refused.
- *  2. Per value: a non-empty string that starts with `/` but not `//`;
+ *  2. Per value: the form of a reference ({@see ReferenceForm});
  *     for an `x-collection` field the caller must hold
  *     `collections:item_read` (checked before resolving, so the answer does
  *     not tell whether the target exists); then {@see ReferenceResolver},
@@ -42,8 +42,8 @@ final class ReferenceChecker
 {
     public const int MAX_REFERENCES = 100;
 
-    /** Longest reference value in bytes: the length of the index column `target_iri`. */
-    public const int MAX_LENGTH = 1024;
+    /** Longest reference value in bytes. */
+    public const int MAX_LENGTH = ReferenceForm::MAX_LENGTH;
 
     public const string MESSAGE_INVALID = 'The value is not a valid reference for this field.';
     public const string MESSAGE_TOO_MANY = 'The data holds more than 100 references.';
@@ -71,7 +71,7 @@ final class ReferenceChecker
 
         $violations = [];
         foreach ($values as $value) {
-            if (\is_string($value->value) && \strlen($value->value) > self::MAX_LENGTH) {
+            if (ReferenceForm::isTooLong($value->value)) {
                 $violations[] = new ItemDataViolation($value->dataPath, self::MESSAGE_TOO_LONG);
             }
         }
@@ -86,7 +86,7 @@ final class ReferenceChecker
         foreach ($values as $value) {
             $iri = $value->value;
             $target = null;
-            if (\is_string($iri) && str_starts_with($iri, '/') && !str_starts_with($iri, '//')) {
+            if (ReferenceForm::matches($iri)) {
                 $field = $value->field;
                 if (null !== $field->collection) {
                     $mayReadItems ??= $this->authorizationChecker->isGranted(CollectionsPermissions::ITEM_READ);
