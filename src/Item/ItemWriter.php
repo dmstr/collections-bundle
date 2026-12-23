@@ -20,6 +20,7 @@ use Dmstr\Collections\Reference\TargetLocks;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\SchemaNotApplicableException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Query;
 use Doctrine\Persistence\ManagerRegistry;
@@ -66,6 +67,12 @@ use Symfony\Component\Uid\Uuid;
  * {@see ItemNotFoundException} and {@see AmbiguousItemIdException} for the id.
  * The entity manager stays usable. Any other exception closes it.
  *
+ * When the database ends the transaction because of another one (a deadlock),
+ * nothing is written either: {@see ItemWriteConflictException}, and the
+ * caller may repeat the call. All rows are locked before anything is changed,
+ * so the entity manager stays usable here as well; only when it happens while
+ * the changes are written, Doctrine has closed it.
+ *
  * Several callers may change the same item at the same time: changes and
  * deletions decide by the row they have locked. A change does not wait for
  * the change of another item that refers to it or to which it refers, so two
@@ -95,22 +102,29 @@ final class ItemWriter
     /**
      * Creates and stores a new item of $collection with $data.
      *
-     * @throws ItemWriteRefusedException when the item is not stored
+     * @throws ItemWriteRefusedException  when the item is not stored
+     * @throws ItemWriteConflictException when it collided with another transaction
      */
     public function create(ContentCollection $collection, \stdClass $data): Item
     {
         [$version, $references] = $this->check($collection, $data);
 
         $item = new Item($collection, $version, self::toArray($data));
-        $this->transactional(function (EntityManagerInterface $entityManager) use ($item, $references): Item {
-            $this->lockTargets($entityManager, $references);
-            $entityManager->persist($item);
-            $entityManager->flush();
-            $this->referenceIndex->sync($entityManager, $item, $references->entries, true);
-            $entityManager->flush();
+        $this->transactional(
+            function (EntityManagerInterface $entityManager) use ($collection, $item, $references): Item {
+                // Storing the item locks this row anyway, but then a deadlock would close the entity manager.
+                RowLocks::lock($entityManager, ContentCollection::class, [$collection->getId()], RowLock::Refer);
+                $this->lockTargets($entityManager, $references);
 
-            return $item;
-        });
+                return $item;
+            },
+            function (EntityManagerInterface $entityManager) use ($item, $references): void {
+                $entityManager->persist($item);
+                $entityManager->flush();
+                $this->referenceIndex->sync($entityManager, $item, $references->entries, true);
+                $entityManager->flush();
+            },
+        );
 
         return $item;
     }
@@ -119,8 +133,9 @@ final class ItemWriter
      * Replaces the data of the stored $item with $data and lifts it to the
      * newest published schema version of its collection.
      *
-     * @throws ItemWriteRefusedException when the item is not changed
-     * @throws ItemNotFoundException     when it has been deleted
+     * @throws ItemWriteRefusedException  when the item is not changed
+     * @throws ItemNotFoundException      when it has been deleted
+     * @throws ItemWriteConflictException when it collided with another transaction
      */
     public function update(Item $item, \stdClass $data): Item
     {
@@ -133,7 +148,8 @@ final class ItemWriter
      *
      * @throws ItemNotFoundException
      * @throws AmbiguousItemIdException
-     * @throws ItemWriteRefusedException when the item is not changed
+     * @throws ItemWriteRefusedException  when the item is not changed
+     * @throws ItemWriteConflictException when it collided with another transaction
      */
     public function replace(ContentCollection $collection, string $id, \stdClass $data): Item
     {
@@ -146,30 +162,35 @@ final class ItemWriter
      *
      * @throws ItemNotFoundException
      * @throws AmbiguousItemIdException
-     * @throws ItemReferencedException  when other items refer to it
+     * @throws ItemReferencedException    when other items refer to it
+     * @throws ItemWriteConflictException when it collided with another transaction
      */
     public function delete(ContentCollection $collection, string $id): void
     {
         $id = $this->resolve($collection, $id);
 
-        $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id): Item {
-            $item = self::lock($entityManager, $collection, $id, RowLock::Delete);
-            $blockers = $this->blockerFinder->forItem($entityManager, $item);
-            if ($blockers->isBlocked()) {
-                throw new ItemReferencedException($blockers);
-            }
-            // The database deletes the entries. Loaded ones must not stay
-            // managed: they would make the next flush fail on their item.
-            foreach ($entityManager->getUnitOfWork()->getIdentityMap()[ItemReference::class] ?? [] as $entry) {
-                if ($entry instanceof ItemReference && $entry->getItem() === $item) {
-                    $entityManager->detach($entry);
+        $this->transactional(
+            function (EntityManagerInterface $entityManager) use ($collection, $id): Item {
+                $item = self::lock($entityManager, $collection, $id, RowLock::Delete);
+                $blockers = $this->blockerFinder->forItem($entityManager, $item);
+                if ($blockers->isBlocked()) {
+                    throw new ItemReferencedException($blockers);
                 }
-            }
-            $entityManager->remove($item);
-            $entityManager->flush();
 
-            return $item;
-        });
+                return $item;
+            },
+            static function (EntityManagerInterface $entityManager, Item $item): void {
+                // The database deletes the entries. Loaded ones must not stay
+                // managed: they would make the next flush fail on their item.
+                foreach ($entityManager->getUnitOfWork()->getIdentityMap()[ItemReference::class] ?? [] as $entry) {
+                    if ($entry instanceof ItemReference && $entry->getItem() === $item) {
+                        $entityManager->detach($entry);
+                    }
+                }
+                $entityManager->remove($item);
+                $entityManager->flush();
+            },
+        );
     }
 
     /**
@@ -210,27 +231,30 @@ final class ItemWriter
             [$version, $references] = $this->check($collection, $data);
             $newData = self::toArray($data);
 
-            $item = $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id, $version, $newData, $references): ?Item {
-                $item = self::lock($entityManager, $collection, $id, RowLock::Change);
-                if (true !== $this->publishedSchemaVersions->latestFor($collection)?->getId()->equals($version->getId())) {
-                    return null;
-                }
-                $this->lockTargets($entityManager, $references);
+            $item = $this->transactional(
+                function (EntityManagerInterface $entityManager) use ($collection, $id, $version, $references): ?Item {
+                    $item = self::lock($entityManager, $collection, $id, RowLock::Change);
+                    if (true !== $this->publishedSchemaVersions->latestFor($collection)?->getId()->equals($version->getId())) {
+                        return null;
+                    }
+                    $this->lockTargets($entityManager, $references);
 
-                if (!$item->getSchemaVersion()->getId()->equals($version->getId())) {
-                    $item->setSchemaVersion($version);
-                    $item->setStatusReason(null);
-                }
-                // Compare before touching the entity: Doctrine compares with
-                // ===, and the stored JSONB comes back in another key order.
-                if (self::normalized($item->getData()) !== self::normalized($newData)) {
-                    $item->setData($newData);
-                }
-                $this->referenceIndex->sync($entityManager, $item, $references->entries, false);
-                $entityManager->flush();
-
-                return $item;
-            });
+                    return $item;
+                },
+                function (EntityManagerInterface $entityManager, Item $item) use ($version, $newData, $references): void {
+                    if (!$item->getSchemaVersion()->getId()->equals($version->getId())) {
+                        $item->setSchemaVersion($version);
+                        $item->setStatusReason(null);
+                    }
+                    // Compare before touching the entity: Doctrine compares with
+                    // ===, and the stored JSONB comes back in another key order.
+                    if (self::normalized($item->getData()) !== self::normalized($newData)) {
+                        $item->setData($newData);
+                    }
+                    $this->referenceIndex->sync($entityManager, $item, $references->entries, false);
+                    $entityManager->flush();
+                },
+            );
         } while (null === $item);
 
         return $item;
@@ -270,33 +294,51 @@ final class ItemWriter
     }
 
     /**
-     * Runs $write in a transaction and commits it, or rolls back when it
-     * returns null or refuses, which it may do only before it changes
-     * anything. Not `wrapInTransaction()`, which closes the entity manager
-     * on every exception: a refusal keeps it open.
+     * Runs both steps in one transaction and commits it. $lock waits for
+     * others and decides: it takes every lock, changes nothing, and may
+     * refuse or return null, which ends all without a change. $write changes
+     * the item $lock has returned.
      *
-     * @param \Closure(EntityManagerInterface): ?Item $write
+     * Not `wrapInTransaction()`, which closes the entity manager on every
+     * exception: a refusal keeps it open, and so does a deadlock in $lock.
+     * After $write has begun, the entities may show what is not stored.
+     *
+     * @param \Closure(EntityManagerInterface): ?Item      $lock
+     * @param \Closure(EntityManagerInterface, Item): void $write
+     *
+     * @throws ItemWriteConflictException
      */
-    private function transactional(\Closure $write): ?Item
+    private function transactional(\Closure $lock, \Closure $write): ?Item
     {
         $entityManager = $this->entityManager();
         $connection = $entityManager->getConnection();
 
+        $changing = false;
         $connection->beginTransaction();
         try {
-            $item = $write($entityManager);
-            null === $item ? $connection->rollBack() : $connection->commit();
+            $item = $lock($entityManager);
+            if (null === $item) {
+                $connection->rollBack();
+
+                return null;
+            }
+            $changing = true;
+            $write($entityManager, $item);
+            $connection->commit();
         } catch (ItemNotFoundException|ItemReferencedException|ItemWriteRefusedException $e) {
             $connection->rollBack();
 
             throw $e;
         } catch (\Throwable $e) {
-            $entityManager->close();
+            $conflict = $e instanceof DeadlockException;
+            if ($changing || !$conflict) {
+                $entityManager->close();
+            }
             if ($connection->isTransactionActive()) {
                 $connection->rollBack();
             }
 
-            throw $e;
+            throw $conflict ? new ItemWriteConflictException($e) : $e;
         }
 
         return $item;

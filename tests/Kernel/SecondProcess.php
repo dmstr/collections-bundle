@@ -29,6 +29,9 @@ final class SecondProcess
     /** The operation that sends an HTTP request; its arguments are those of {@see self::request()}. */
     public const string REQUEST = 'request';
 
+    /** Locks and waits for the test, instead of the other way round; its arguments are two statements. */
+    public const string LOCK_TWICE = 'lockTwice';
+
     private const float TIMEOUT = 30.0;
 
     /** @var resource */
@@ -77,8 +80,29 @@ final class SecondProcess
                 throw new \RuntimeException('The second process ended without waiting for a lock: '.$this->everything());
             }
 
-            return 0 < (int) $connection->fetchOne('SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))');
+            return self::blocksSomeone($connection);
         }, 'wait for a lock');
+    }
+
+    /** Whether someone waits for a lock $connection holds. */
+    public static function blocksSomeone(Connection $connection): bool
+    {
+        return 0 < (int) $connection->fetchOne('SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))');
+    }
+
+    /**
+     * Returns once the process holds the first lock of {@see self::LOCK_TWICE}.
+     * It takes the second one when the test waits for the first.
+     */
+    public function waitUntilItHoldsALock(Connection $connection): void
+    {
+        $this->waitFor(function () use ($connection): bool {
+            if (!$this->isRunning()) {
+                throw new \RuntimeException('The second process ended without holding a lock: '.$this->everything());
+            }
+
+            return 0 < (int) $connection->fetchOne("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()");
+        }, 'hold a lock');
     }
 
     /** @return array{error: ?string, open: bool, invalidations: int, status?: int, body?: array<mixed>|null} `status` and `body` are those of the answer to a request */

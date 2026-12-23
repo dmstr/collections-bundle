@@ -26,7 +26,9 @@ use Symfony\Component\HttpFoundation\Request;
  * the limits 413 or 400 ({@see ItemBody}, the same as for a new item), and
  * data that does not match the newest published schema version is 422
  * ({@see ItemRefusal}). An item that is deleted meanwhile is 404 as well. An
- * item that other items refer to is not deleted, the answer is 409.
+ * item that other items refer to is not deleted, the answer is 409. So it is
+ * when another change at the same time got in the way; then the request can
+ * be repeated.
  *
  * @implements ProcessorInterface<mixed, Item|null>
  */

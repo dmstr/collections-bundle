@@ -48,6 +48,26 @@ $collection = static fn (string $slug): ContentCollection => $entityManager->get
 $item = static fn (string $id): Item => $entityManager->find(Item::class, $id)
     ?? throw new LogicException('There is no such item.');
 
+// Holds the first lock until the test waits for it, then asks for the second.
+// The advisory lock tells the test that the first one is held. This process
+// notices a deadlock late, so the test is the one the database gives up.
+$lockTwice = static function (string $first, string $second) use ($entityManager): void {
+    $connection = $entityManager->getConnection();
+    $connection->executeStatement("SET deadlock_timeout = '20s'");
+    $connection->beginTransaction();
+    $connection->executeStatement($first);
+    $connection->executeQuery('SELECT pg_advisory_xact_lock(1)');
+    $deadline = microtime(true) + 30;
+    while (!SecondProcess::blocksSomeone($connection)) {
+        if (microtime(true) > $deadline) {
+            throw new RuntimeException('Nobody waited for the lock.');
+        }
+        usleep(10_000);
+    }
+    $connection->executeStatement($second);
+    $connection->rollBack();
+};
+
 $error = $answer = null;
 try {
     match ($call->operation) {
@@ -60,6 +80,7 @@ try {
         'replaceItem' => $writer()->replace($collection($call->arguments[0]), $call->arguments[1], $call->arguments[2]),
         'updateItem' => $writer()->update($item($call->arguments[0]), $call->arguments[1]),
         'deleteItem' => $writer()->delete($collection($call->arguments[0]), $call->arguments[1]),
+        SecondProcess::LOCK_TWICE => $lockTwice(...$call->arguments),
         SecondProcess::REQUEST => $answer = $kernel->handle(SecondProcess::request(...$call->arguments)),
         default => LifecycleServices::lifecycle($registry, $invalidator)->{$call->operation}(...$call->arguments),
     };

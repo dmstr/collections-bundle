@@ -10,6 +10,7 @@ use ApiPlatform\Validator\Exception\ValidationException;
 use Dmstr\Collections\Item\AmbiguousItemIdException;
 use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemReferencedException;
+use Dmstr\Collections\Item\ItemWriteConflictException;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
@@ -33,6 +34,9 @@ final class ItemRefusal
      *  - a shortened id that several items start with is 409;
      *  - an item that others refer to is 409 with those the caller may read
      *    ({@see \Dmstr\Collections\ApiResource\DeletionBlockedException});
+     *  - a write the database ended because of another one is 409 with a text
+     *    that says it can be repeated. The exception of the database is left
+     *    out, its message contains SQL;
      *  - data that does not match is 422 with one violation per mismatch, its
      *    `propertyPath` the path inside the data
      *    ({@see \Dmstr\Collections\Validation\ItemDataViolation});
@@ -58,6 +62,8 @@ final class ItemRefusal
             throw new ConflictHttpException($e->getMessage());
         } catch (ItemReferencedException $e) {
             throw $e->blockers->toHttpException();
+        } catch (ItemWriteConflictException) {
+            throw new ConflictHttpException('The request collided with a simultaneous one. Nothing was changed, and it can be repeated.');
         } catch (ItemWriteRefusedException $e) {
             if (!$e->hasViolations()) {
                 throw new UnprocessableEntityHttpException($e->getMessage());
