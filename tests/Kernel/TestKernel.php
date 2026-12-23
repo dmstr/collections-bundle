@@ -74,6 +74,8 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  *   log: the same, plus DoctrineAuditLogBundle and what that bundle leaves
  *   to its host ({@see self::configureAuditLog()}). It is an environment of
  *   its own, so that every other test proves the bundle works without one.
+ * - The environment {@see self::LIST_PARAMETERS_ENVIRONMENT} is a host with
+ *   other settings for the query parameters of lists.
  */
 final class TestKernel extends Kernel implements CompilerPassInterface
 {
@@ -101,6 +103,12 @@ final class TestKernel extends Kernel implements CompilerPassInterface
 
     /** `bootKernel(['environment' => TestKernel::AUDIT_ENVIRONMENT])` boots the host with an audit log. */
     public const string AUDIT_ENVIRONMENT = 'audit';
+
+    /**
+     * A host that refuses undeclared query parameters, names those of the
+     * pagination itself and lets the caller choose the page size.
+     */
+    public const string LIST_PARAMETERS_ENVIRONMENT = 'list_parameters';
 
     /** Test-only resources and entities ({@see \Dmstr\Collections\Tests\Fixtures\Entity}), tables `fixture_*`. */
     public const string FIXTURE_ENTITY_DIR = __DIR__.'/../Fixtures/Entity';
@@ -281,6 +289,15 @@ final class TestKernel extends Kernel implements CompilerPassInterface
 
         if (self::AUDIT_ENVIRONMENT === $this->environment) {
             self::configureAuditLog($container);
+        }
+        if (self::LIST_PARAMETERS_ENVIRONMENT === $this->environment) {
+            $container->extension('api_platform', [
+                'defaults' => [
+                    'strict_query_parameter_validation' => true,
+                    'pagination_client_items_per_page' => true,
+                ],
+                'collection' => ['pagination' => ['page_parameter_name' => 'p', 'items_per_page_parameter_name' => 'size']],
+            ]);
         }
 
         $services = $container->services()

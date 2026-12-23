@@ -8,11 +8,20 @@ namespace Dmstr\Collections;
 
 use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
+use Dmstr\Collections\Doctrine\JsonBooleanFunction;
+use Dmstr\Collections\Doctrine\JsonDateFunction;
+use Dmstr\Collections\Doctrine\JsonDateTimeFunction;
+use Dmstr\Collections\Doctrine\JsonNumberFunction;
+use Dmstr\Collections\Doctrine\JsonTextFunction;
 use Dmstr\Collections\Doctrine\PublishedSchemaVersionGuard;
 use Dmstr\Collections\Doctrine\SchemaJsonType;
 use Dmstr\Collections\Doctrine\SchemaVersionDeletionGuard;
 use Dmstr\Collections\Doctrine\SchemaVersionLogEntryListener;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Filter\CollectionFilterFields;
+use Dmstr\Collections\Filter\FilterFieldReader;
+use Dmstr\Collections\Filter\ListCriteriaReader;
+use Dmstr\Collections\Filter\ReservedParameterNames;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Lifecycle\CollectionLifecycle;
 use Dmstr\Collections\Lifecycle\DraftPublication;
@@ -62,6 +71,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  * The bundle provides
  *  - the Doctrine ORM mapping of its entities (attributes in `src/Entity`);
  *  - the Doctrine type {@see SchemaJsonType} of the schema column;
+ *  - the DQL functions `COLLECTIONS_*`, which read a field of item data
+ *    ({@see Doctrine\JsonFieldFunction});
  *  - the migrations of its tables (namespace `Dmstr\Collections\Migrations`);
  *  - the abstract permissions of {@see CollectionsPermissions}, announced at
  *    the container tag {@see self::PERMISSION_TAG}; the host application
@@ -135,6 +146,16 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ItemDataValidator::class);
         $services->set(ReferenceSchemaWalker::class);
 
+        // The fields by which items can be filtered and sorted, derived from the schema.
+        $services->set(ReservedParameterNames::class)
+            ->args([service('api_platform.pagination')]);
+        $services->set(FilterFieldReader::class)
+            ->args([service(ReservedParameterNames::class)]);
+        $services->set(CollectionFilterFields::class)
+            ->args([service(PublishedSchemaVersions::class), service(FilterFieldReader::class)]);
+        $services->set(ListCriteriaReader::class)
+            ->args([service(CollectionFilterFields::class), service(ReservedParameterNames::class)]);
+
         // References in item data: extraction, resolution, the checks at save time and the index.
         $services->set(ReferenceValueExtractor::class);
         $services->set(ReferenceResolver::class)
@@ -177,7 +198,13 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(ItemStatusLoader::class)
             ->args([service(PublishedSchemaVersions::class)]);
         $services->set(ItemProvider::class)
-            ->args([service('doctrine'), service(VisibleCollections::class), service(PaginatedQuery::class), service(ItemStatusLoader::class)])
+            ->args([
+                service('doctrine'),
+                service(VisibleCollections::class),
+                service(PaginatedQuery::class),
+                service(ItemStatusLoader::class),
+                service(ListCriteriaReader::class),
+            ])
             ->tag('api_platform.state_provider');
         $services->set(ItemCreateProcessor::class)
             ->args([service(ItemWriter::class), service(ItemStatusLoader::class)])
@@ -234,7 +261,7 @@ final class CollectionsBundle extends AbstractBundle
             ->tag('doctrine.event_listener', ['event' => 'onFlush', 'priority' => -500]);
         $services->set(CollectionItemsOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionItemsOpenApiFactory::DECORATION_PRIORITY)
-            ->args([service('.inner'), service(PublishedSchemaVersions::class)]);
+            ->args([service('.inner'), service(PublishedSchemaVersions::class), service(FilterFieldReader::class)]);
         $services->set(CollectionVisibilityOpenApiFactory::class)
             ->decorate('api_platform.openapi.factory', null, CollectionVisibilityOpenApiFactory::DECORATION_PRIORITY)
             ->args([
@@ -266,6 +293,16 @@ final class CollectionsBundle extends AbstractBundle
                             'dir' => __DIR__.'/Entity',
                             'prefix' => 'Dmstr\\Collections\\Entity',
                             'alias' => 'Collections',
+                        ],
+                    ],
+                    // Prefixed, because hosts register JSON functions of their own.
+                    'dql' => [
+                        'string_functions' => [
+                            JsonTextFunction::NAME => JsonTextFunction::class,
+                            JsonBooleanFunction::NAME => JsonBooleanFunction::class,
+                            JsonNumberFunction::NAME => JsonNumberFunction::class,
+                            JsonDateFunction::NAME => JsonDateFunction::class,
+                            JsonDateTimeFunction::NAME => JsonDateTimeFunction::class,
                         ],
                     ],
                 ],

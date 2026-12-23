@@ -16,6 +16,12 @@ use ApiPlatform\OpenApi\Model\Response;
 use ApiPlatform\OpenApi\OpenApi;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Filter\FieldKind;
+use Dmstr\Collections\Filter\FilterField;
+use Dmstr\Collections\Filter\FilterFieldReader;
+use Dmstr\Collections\Filter\FilterFields;
+use Dmstr\Collections\Filter\FilterOperator;
+use Dmstr\Collections\Filter\ReservedParameterNames;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
@@ -53,6 +59,10 @@ use Dmstr\Collections\Schema\SchemaKeywords;
  *  - an empty array where only an object or a schema can stand (the value
  *    of `properties`, of `items`, of one property, …) becomes `{}`: version
  *    0.2.0 stored `{}` that way. Every other empty array is one.
+ * The list operation also names the query parameters by which the items of
+ * this collection can be filtered and sorted, as {@see FilterFieldReader}
+ * derives them from the same schema; the generic one cannot know them.
+ *
  * A published schema that breaks {@see PublishableSchemaRules} (published
  * past the publisher) or cannot be read and a slug that is not a plain path segment
  * (`A-Z a-z 0-9 . _ ~ -`) are left out, as is a collection whose concrete
@@ -123,6 +133,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
     public function __construct(
         private readonly OpenApiFactoryInterface $decorated,
         private readonly PublishedSchemaVersions $publishedSchemaVersions,
+        private readonly FilterFieldReader $filterFieldReader,
     ) {
     }
 
@@ -206,6 +217,9 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
                 ->withOperationId('collections_'.$name.'_item_'.$entry['suffix'])
                 ->withSummary($summary)
                 ->withDescription($summary.' '.\sprintf(self::DETAILS[$entry['suffix']], $version->getVersion()));
+            if ('list' === $entry['suffix']) {
+                $operation = self::withListParameters($operation, $this->filterFieldReader->read($schema));
+            }
             $operation = CollectionMarker::mark($operation, $slug);
 
             $pathItems[$path] = ($pathItems[$path] ?? new PathItem())->{'with'.$entry['method']}($operation);
@@ -278,6 +292,76 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
         }
 
         return $operation;
+    }
+
+    /** Adds the parameters for filtering and sorting by $fields, except those $operation has already. */
+    private static function withListParameters(Operation $operation, FilterFields $fields): Operation
+    {
+        $added = [];
+        foreach ($fields as $field) {
+            foreach ($field->operators() as $operator) {
+                $added[] = self::filterParameter($field, $operator);
+            }
+        }
+        foreach ($fields as $field) {
+            if ($field->sortable) {
+                $added[] = new Parameter(
+                    ReservedParameterNames::ORDER.'['.$field->name.']',
+                    'query',
+                    'Sorts by this field. Several fields count in the order of the request.',
+                    schema: ['type' => 'string', 'enum' => ['asc', 'desc']],
+                );
+            }
+        }
+
+        // OpenAPI allows one parameter per name and place.
+        $parameters = $operation->getParameters() ?? [];
+        $taken = [];
+        foreach ($parameters as $parameter) {
+            if ($parameter instanceof Parameter) {
+                $taken[$parameter->getIn().' '.$parameter->getName()] = true;
+            }
+        }
+        foreach ($added as $parameter) {
+            $key = $parameter->getIn().' '.$parameter->getName();
+            if (!isset($taken[$key])) {
+                $taken[$key] = true;
+                $parameters[] = $parameter;
+            }
+        }
+
+        return $operation->withParameters($parameters);
+    }
+
+    private static function filterParameter(FilterField $field, FilterOperator $operator): Parameter
+    {
+        $schema = match ($field->kind) {
+            FieldKind::Text => ['type' => 'string'],
+            FieldKind::Date => ['type' => 'string', 'format' => 'date'],
+            FieldKind::DateTime => ['type' => 'string', 'format' => 'date-time'],
+            FieldKind::Enum => ['type' => 'string', 'enum' => $field->enumValues],
+            FieldKind::Number => ['type' => 'number'],
+            FieldKind::Boolean => ['type' => 'boolean'],
+        };
+        if (FilterOperator::AnyOf === $operator) {
+            $schema = ['type' => 'array', 'items' => $schema];
+        }
+
+        $description = match ($operator) {
+            FilterOperator::Exact => 'Equals the value',
+            FilterOperator::AnyOf => 'Equals one of the values',
+            FilterOperator::Contains => 'Contains the value',
+            FilterOperator::After => 'Not before the value',
+            FilterOperator::Before => 'Not after the value',
+            FilterOperator::AtLeast => 'At least the value',
+            FilterOperator::AtMost => 'At most the value',
+        }.match ($field->kind) {
+            FieldKind::Text => ', whatever the case.',
+            FieldKind::DateTime => '. A date alone means the whole day in UTC.',
+            default => '.',
+        };
+
+        return new Parameter($operator->parameterName($field->name), 'query', $description, schema: $schema);
     }
 
     /**
