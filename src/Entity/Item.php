@@ -121,9 +121,9 @@ use Symfony\Component\Uid\Uuid;
                 'id' => new Link(fromClass: Item::class, identifiers: ['id'], description: self::ID_DESCRIPTION),
             ],
             openapi: new OpenApiOperation(
-                responses: [409 => new Response(self::AMBIGUOUS_ID)],
+                responses: [409 => new Response(self::NOT_DELETED)],
                 summary: 'Deletes an item.',
-                description: 'Items that refer to it are not changed.',
+                description: self::DELETE_DESCRIPTION,
             ),
             security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
             validate: false,
@@ -162,9 +162,13 @@ class Item
     /** Denormalization group; documents the request body `{"data": {...}}` of POST and PUT. */
     public const string GROUP_WRITE = 'collections:item:write';
 
+    /** What the API documentation says about deleting, also at the concrete operations. */
+    public const string DELETE_DESCRIPTION = 'An item that other items refer to is not deleted. A reference to itself does not count.';
+
     /** Texts of the API documentation several operations share. */
     private const string ID_DESCRIPTION = 'The UUID of the item, or its first 8 or more hexadecimal digits when no other item of the collection starts with them.';
     private const string AMBIGUOUS_ID = 'The id is shortened, and several items of the collection start with it.';
+    private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or other items refer to the item: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference.';
     private const string TOO_LARGE = 'The request body is larger than 64 KiB.';
 
     #[ORM\Id]

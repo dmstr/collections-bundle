@@ -243,7 +243,7 @@ final class ItemChangeApiTest extends WebTestCase
         }
     }
 
-    public function testDeleteRemovesTheItemAndLeavesWhatRefersToIt(): void
+    public function testDeleteRemovesTheItemAndIsRefusedForWhatIsReferredTo(): void
     {
         $person = $this->create('people', []);
         $owned = $this->create('products', ['title' => 'Chair', 'owner' => $person]);
@@ -261,16 +261,16 @@ final class ItemChangeApiTest extends WebTestCase
             self::assertResponseStatusCodeSame(404, $method);
         }
 
-        // The target of a reference is deleted all the same; the item that refers to it can still be read, and changed without it.
+        // The target of a reference stays until nothing refers to it; more in {@see RestrictDeleteConflictTest}.
+        $before = $this->rows();
         $this->json('DELETE', $person, self::BOTH);
-        self::assertResponseStatusCodeSame(204);
-        self::assertSame($person, $this->json('GET', $owned, self::BOTH)['data']['owner']);
-        self::assertSame([['/owner', $person]], $this->entries());
-        $this->json('PUT', $owned, self::BOTH, self::body(['title' => 'Chair', 'owner' => $person]));
-        self::assertResponseStatusCodeSame(422);
+        self::assertResponseStatusCodeSame(409);
+        self::assertSame($before, $this->rows());
         $this->json('PUT', $owned, self::BOTH, self::body(['title' => 'Chair']));
         self::assertResponseStatusCodeSame(200);
         self::assertSame([], $this->entries());
+        $this->json('DELETE', $person, self::BOTH);
+        self::assertResponseStatusCodeSame(204);
     }
 
     public function testItemThatRefersToItself(): void

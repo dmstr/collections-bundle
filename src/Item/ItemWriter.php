@@ -10,13 +10,16 @@ use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\ItemReference;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Dmstr\Collections\Reference\BlockerFinder;
+use Dmstr\Collections\Reference\ReferenceCheck;
 use Dmstr\Collections\Reference\ReferenceChecker;
-use Dmstr\Collections\Reference\ReferenceEntry;
 use Dmstr\Collections\Reference\ReferenceIndex;
+use Dmstr\Collections\Reference\RowLock;
+use Dmstr\Collections\Reference\RowLocks;
+use Dmstr\Collections\Reference\TargetLocks;
 use Dmstr\Collections\Schema\PublishedSchemaVersions;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\SchemaNotApplicableException;
-use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Query;
 use Doctrine\Persistence\ManagerRegistry;
@@ -42,6 +45,8 @@ use Symfony\Component\Uid\Uuid;
  *  - then the reference fields of that version are checked
  *    ({@see ReferenceChecker}: limits, form, permission for item targets,
  *    resolution, canonical IRI, type, single identifier);
+ *  - the targets are locked, so that none is deleted before the item is
+ *    stored; one that is gone by then is a refused reference as well;
  *  - the item and its reference index ({@see ReferenceIndex}) are written in
  *    one transaction; a change whose data and version are the stored ones
  *    does not rewrite the item row, and unchanged index entries are kept.
@@ -51,6 +56,9 @@ use Symfony\Component\Uid\Uuid;
  * look only in $collection. `resolve()` does only that, for a caller that
  * has to know whether there is such an item before it reads the data.
  *
+ * An item that other items refer to is not deleted
+ * ({@see ItemReferencedException}); one that refers to itself is.
+ *
  * On refusal nothing is written, and the entity shows no change that is not
  * stored: {@see ItemWriteRefusedException} with violations when the data
  * does not match the schema or a reference is refused, with a plain message
@@ -59,9 +67,11 @@ use Symfony\Component\Uid\Uuid;
  * The entity manager stays usable. Any other exception closes it.
  *
  * Several callers may change the same item at the same time: changes and
- * deletions decide by the row they have locked. Therefore call them outside
- * a transaction of your own, and without pending changes of the item, which
- * are lost when it is read again.
+ * deletions decide by the row they have locked. A change does not wait for
+ * the change of another item that refers to it or to which it refers, so two
+ * items that refer to each other can be saved at the same time. Therefore
+ * call them outside a transaction of your own, and without pending changes
+ * of the item, which are lost when it is read again.
  *
  * Permissions are not checked for $collection: whether the caller may write
  * its items is up to the caller, see
@@ -77,6 +87,8 @@ final class ItemWriter
         private readonly ItemDataValidator $validator,
         private readonly ReferenceChecker $referenceChecker,
         private readonly ReferenceIndex $referenceIndex,
+        private readonly TargetLocks $targetLocks,
+        private readonly BlockerFinder $blockerFinder,
     ) {
     }
 
@@ -87,13 +99,14 @@ final class ItemWriter
      */
     public function create(ContentCollection $collection, \stdClass $data): Item
     {
-        [$version, $entries] = $this->check($collection, $data);
+        [$version, $references] = $this->check($collection, $data);
 
         $item = new Item($collection, $version, self::toArray($data));
-        $this->transactional(function (EntityManagerInterface $entityManager) use ($item, $entries): Item {
+        $this->transactional(function (EntityManagerInterface $entityManager) use ($item, $references): Item {
+            $this->lockTargets($entityManager, $references);
             $entityManager->persist($item);
             $entityManager->flush();
-            $this->referenceIndex->sync($entityManager, $item, $entries, true);
+            $this->referenceIndex->sync($entityManager, $item, $references->entries, true);
             $entityManager->flush();
 
             return $item;
@@ -133,13 +146,18 @@ final class ItemWriter
      *
      * @throws ItemNotFoundException
      * @throws AmbiguousItemIdException
+     * @throws ItemReferencedException  when other items refer to it
      */
     public function delete(ContentCollection $collection, string $id): void
     {
         $id = $this->resolve($collection, $id);
 
-        $this->transactional(static function (EntityManagerInterface $entityManager) use ($collection, $id): Item {
-            $item = self::lock($entityManager, $collection, $id);
+        $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id): Item {
+            $item = self::lock($entityManager, $collection, $id, RowLock::Delete);
+            $blockers = $this->blockerFinder->forItem($entityManager, $item);
+            if ($blockers->isBlocked()) {
+                throw new ItemReferencedException($blockers);
+            }
             // The database deletes the entries. Loaded ones must not stay
             // managed: they would make the next flush fail on their item.
             foreach ($entityManager->getUnitOfWork()->getIdentityMap()[ItemReference::class] ?? [] as $entry) {
@@ -189,14 +207,15 @@ final class ItemWriter
     private function write(ContentCollection $collection, Uuid $id, \stdClass $data): Item
     {
         do {
-            [$version, $entries] = $this->check($collection, $data);
+            [$version, $references] = $this->check($collection, $data);
             $newData = self::toArray($data);
 
-            $item = $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id, $version, $newData, $entries): ?Item {
-                $item = self::lock($entityManager, $collection, $id);
+            $item = $this->transactional(function (EntityManagerInterface $entityManager) use ($collection, $id, $version, $newData, $references): ?Item {
+                $item = self::lock($entityManager, $collection, $id, RowLock::Change);
                 if (true !== $this->publishedSchemaVersions->latestFor($collection)?->getId()->equals($version->getId())) {
                     return null;
                 }
+                $this->lockTargets($entityManager, $references);
 
                 if (!$item->getSchemaVersion()->getId()->equals($version->getId())) {
                     $item->setSchemaVersion($version);
@@ -207,7 +226,7 @@ final class ItemWriter
                 if (self::normalized($item->getData()) !== self::normalized($newData)) {
                     $item->setData($newData);
                 }
-                $this->referenceIndex->sync($entityManager, $item, $entries, false);
+                $this->referenceIndex->sync($entityManager, $item, $references->entries, false);
                 $entityManager->flush();
 
                 return $item;
@@ -218,30 +237,43 @@ final class ItemWriter
     }
 
     /**
-     * Waits for other writers of the item and reads what they left. The
-     * query joins nothing, because it would lock the collection and the
-     * version as well.
+     * Waits for other writers of the item and reads what they left, with a
+     * statement of its own. Only the row of the item is locked, neither the
+     * collection nor the version.
      *
      * @throws ItemNotFoundException
      */
-    private static function lock(EntityManagerInterface $entityManager, ContentCollection $collection, Uuid $id): Item
+    private static function lock(EntityManagerInterface $entityManager, ContentCollection $collection, Uuid $id, RowLock $strength): Item
     {
+        RowLocks::lock($entityManager, Item::class, [$id], $strength);
         $item = $entityManager
             ->createQuery('SELECT i FROM '.Item::class.' i WHERE i.id = :id AND i.collection = :collection')
             ->setParameter('id', $id, UuidType::NAME)
             ->setParameter('collection', $collection)
             ->setHint(Query::HINT_REFRESH, true)
-            ->setLockMode(LockMode::PESSIMISTIC_WRITE)
             ->getOneOrNullResult();
 
         return $item instanceof Item ? $item : throw new ItemNotFoundException();
     }
 
     /**
+     * To be called before anything is changed.
+     *
+     * @throws ItemWriteRefusedException when a target has been deleted since it was checked
+     */
+    private function lockTargets(EntityManagerInterface $entityManager, ReferenceCheck $references): void
+    {
+        $violations = $this->targetLocks->lock($entityManager, $references);
+        if ([] !== $violations) {
+            throw ItemWriteRefusedException::invalidData($violations);
+        }
+    }
+
+    /**
      * Runs $write in a transaction and commits it, or rolls back when it
-     * returns null, which it may do only before it changes anything. Not
-     * `wrapInTransaction()`, which closes the entity manager on every
-     * exception: a missing item is a refusal and keeps it open.
+     * returns null or refuses, which it may do only before it changes
+     * anything. Not `wrapInTransaction()`, which closes the entity manager
+     * on every exception: a refusal keeps it open.
      *
      * @param \Closure(EntityManagerInterface): ?Item $write
      */
@@ -254,7 +286,7 @@ final class ItemWriter
         try {
             $item = $write($entityManager);
             null === $item ? $connection->rollBack() : $connection->commit();
-        } catch (ItemNotFoundException $e) {
+        } catch (ItemNotFoundException|ItemReferencedException|ItemWriteRefusedException $e) {
             $connection->rollBack();
 
             throw $e;
@@ -274,7 +306,7 @@ final class ItemWriter
      * Validates $data against the newest published version of $collection
      * and checks its references.
      *
-     * @return array{SchemaVersion, list<ReferenceEntry>}
+     * @return array{SchemaVersion, ReferenceCheck}
      *
      * @throws ItemWriteRefusedException
      */
@@ -299,7 +331,7 @@ final class ItemWriter
             throw ItemWriteRefusedException::invalidData($references->violations);
         }
 
-        return [$version, $references->entries];
+        return [$version, $references];
     }
 
     /**

@@ -7,7 +7,9 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Fixtures\Entity;
 
 use ApiPlatform\Metadata\ApiResource;
+use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
+use Dmstr\Collections\Tests\Kernel\GuardedDeleteProcessor;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Bridge\Doctrine\Types\UuidType;
@@ -17,7 +19,7 @@ use Symfony\Component\Uid\Uuid;
  * Test-only reference target with a UUID identifier (`/api/gadgets/<uuid>`).
  * Mapped by the test kernel only; hidden from the OpenAPI document.
  */
-#[ApiResource(shortName: 'Gadget', operations: [new Get()], openapi: false)]
+#[ApiResource(shortName: 'Gadget', operations: [new Get(), new Delete(processor: GuardedDeleteProcessor::class)], openapi: false)]
 #[ORM\Entity]
 #[ORM\Table(name: 'fixture_gadget')]
 class Gadget

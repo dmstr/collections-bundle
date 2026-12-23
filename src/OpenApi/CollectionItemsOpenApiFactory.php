@@ -121,7 +121,7 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
         'list' => self::DETAILS_READ,
         'create' => 'The data must match schema version %d, the newest published one.',
         'replace' => 'The whole content is replaced and must match schema version %d, the newest published one, to which an outdated item is lifted. An item that does not exist is not created.',
-        'delete' => 'Items that refer to it are not changed.',
+        'delete' => Item::DELETE_DESCRIPTION,
     ];
 
     private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`).';

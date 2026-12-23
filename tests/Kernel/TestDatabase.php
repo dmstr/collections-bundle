@@ -7,8 +7,10 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Kernel;
 
 use Doctrine\DBAL\Connection;
+use Dmstr\Collections\Tests\Fixtures\Entity\Car;
 use Dmstr\Collections\Tests\Fixtures\Entity\Gadget;
 use Dmstr\Collections\Tests\Fixtures\Entity\Pairing;
+use Dmstr\Collections\Tests\Fixtures\Entity\Vehicle;
 use Dmstr\Collections\Tests\Fixtures\Entity\Widget;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -54,13 +56,17 @@ final class TestDatabase
         Widget::class,
         Gadget::class,
         Pairing::class,
+        Vehicle::class,
+        Car::class,
     ];
 
-    /** The tables of {@see self::FIXTURE_CLASSES}, emptied by {@see self::purge()}. */
+    /** The tables of {@see self::FIXTURE_CLASSES}, children before parents, emptied by {@see self::purge()}. */
     public const array FIXTURE_TABLES = [
         'fixture_widget',
         'fixture_gadget',
         'fixture_pairing',
+        'fixture_car',
+        '"fixture Vehicle"',
     ];
 
     /** The table of the audit log, which exists once {@see TestKernel::AUDIT_ENVIRONMENT} was migrated; not the bundle's. */
@@ -88,7 +94,7 @@ final class TestDatabase
         $missing = [];
         foreach (self::FIXTURE_CLASSES as $class) {
             $metadata = $entityManager->getClassMetadata($class);
-            if (!$schemaManager->tablesExist([$metadata->getTableName()])) {
+            if (!$schemaManager->tablesExist([$entityManager->getConfiguration()->getQuoteStrategy()->getTableName($metadata, $entityManager->getConnection()->getDatabasePlatform())])) {
                 $missing[] = $metadata;
             }
         }

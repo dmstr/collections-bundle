@@ -36,7 +36,9 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  * {@see ItemDataValidator::MAX_ERRORS} of them.
  *
  * The index has one entry per field path and IRI: the same target twice in
- * one array field gives one entry.
+ * one array field gives one entry. The targets are told by the path of each
+ * value as well: they may be deleted before the item is saved
+ * ({@see TargetLocks}).
  */
 final class ReferenceChecker
 {
@@ -83,6 +85,7 @@ final class ReferenceChecker
         /** @var array<string, ?ReferenceTarget> $resolved field path and value => target */
         $resolved = [];
         $entries = [];
+        $targets = [];
         foreach ($values as $value) {
             $iri = $value->value;
             $target = null;
@@ -106,12 +109,13 @@ final class ReferenceChecker
             }
             $entry = new ReferenceEntry($value->field->path(), $target);
             $entries[$entry->key()] = $entry;
+            $targets[$value->dataPath] = $target;
         }
 
         if ([] !== $violations) {
             return new ReferenceCheck(\array_slice($violations, 0, ItemDataValidator::MAX_ERRORS));
         }
 
-        return new ReferenceCheck([], array_values($entries));
+        return new ReferenceCheck([], array_values($entries), $targets);
     }
 }

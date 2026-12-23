@@ -41,10 +41,11 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  *   project directory ({@see self::getProjectDir()}) holds none of API
  *   Platform's default resource directories, so a resource of the bundle is
  *   found only when the bundle registers it itself.
- * - Test fixtures: `Widget`, `Gadget` and `Pairing` in
+ * - Test fixtures: `Widget`, `Gadget`, `Pairing`, `Vehicle` and `Car` in
  *   {@see self::FIXTURE_ENTITY_DIR}, mapped for Doctrine and API Platform
- *   here only (tables `fixture_*`, created by {@see TestDatabase}), as
- *   reference targets of other resources.
+ *   here only (tables `fixture…`, created by {@see TestDatabase}), as
+ *   reference targets of other resources. Some can be deleted, the way a
+ *   host does it with the guard ({@see GuardedDeleteProcessor}).
  * - dmstr/api-platform-utils-bundle with the insecure test key
  *   {@see self::INSECURE_TEST_KEY}; its discovery filter and the OpenAPI
  *   document cache keep their defaults (on, lifetime above 0), so the
@@ -308,6 +309,8 @@ final class TestKernel extends Kernel implements CompilerPassInterface
         $services->set(TestHeaderAuthenticator::class);
         // Autoconfiguration adds the `security.voter` tag.
         $services->set(TestPermissionVoter::class);
+        // Autoconfiguration adds the `api_platform.state_processor` tag.
+        $services->set(GuardedDeleteProcessor::class);
 
         $hostPermissions = $services->set(self::HOST_PERMISSIONS_SERVICE, \stdClass::class);
         foreach (self::HOST_PERMISSIONS as $permission) {
