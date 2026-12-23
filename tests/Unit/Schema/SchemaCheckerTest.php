@@ -40,6 +40,9 @@ final class SchemaCheckerTest extends TestCase
         yield 'reference to an entity' => ['{"properties":{"owner":{"type":"string","format":"iri-reference","x-resource":"User"}}}'];
         yield 'reference to a collection' => ['{"properties":{"page":{"type":["string","null"],"format":"iri-reference","x-collection":"pages"}}}'];
         yield 'x-on-delete at the root' => [self::onDelete('"restrict"')];
+        yield 'x-on-delete nullify at the root' => [self::onDelete('"nullify"')];
+        yield 'x-on-delete cascade at the root' => [self::onDelete('"cascade"')];
+        yield 'every value of x-on-delete in properties and items' => ['{"properties":{"a":'.self::onDelete('"restrict"').',"b":'.self::onDelete('"nullify"').',"c":{"items":'.self::onDelete('"cascade"').'},"d":{"items":'.self::onDelete('"nullify"').'},"e":'.self::onDelete('"cascade"').'},"required":["b"]}'];
         yield 'x-on-delete in properties and items' => ['{"properties":{"a/b":'.self::onDelete('"restrict"').',"0":{"items":'.self::onDelete('"restrict"').'},"items":{"properties":{"properties":'.self::onDelete('"restrict"').'}}}}'];
         yield 'x-on-delete on a reference to a collection' => ['{"properties":{"page":{"type":["string","null"],"format":"iri-reference","x-collection":"pages","x-on-delete":"restrict"}}}'];
         yield 'property named x-on-delete' => ['{"properties":{"x-on-delete":{"type":"string"}},"required":["x-on-delete"],"$defs":{"x-on-delete":{}},"dependentSchemas":{"x-on-delete":{}}}'];
@@ -173,7 +176,7 @@ final class SchemaCheckerTest extends TestCase
      */
     public static function unsupportedOnDelete(): iterable
     {
-        foreach (['"nullify"', '"cascade"', '"RESTRICT"', '"restrict "', '""', '"'.self::SECRET.'"', 'null', 'true', 'false', '0', '5', '[]', '["restrict"]', '{}', '{"restrict":true}'] as $value) {
+        foreach (['"delete"', '"RESTRICT"', '"Nullify"', '"CASCADE"', '"restrict "', '""', '"'.self::SECRET.'"', 'null', 'true', 'false', '0', '5', '[]', '["restrict"]', '["cascade"]', '{}', '{"restrict":true}'] as $value) {
             $field = self::onDelete($value);
             yield $value.' at the root' => [$field, '/x-on-delete'];
             yield $value.' in properties' => ['{"properties":{"ok":'.self::onDelete('"restrict"').',"a/b~c":'.$field.'}}', '/properties/a~1b~0c/x-on-delete'];
@@ -184,7 +187,7 @@ final class SchemaCheckerTest extends TestCase
     #[DataProvider('unsupportedOnDelete')]
     public function testRefusesOtherValuesOfOnDelete(string $json, string $pointer): void
     {
-        self::assertRefusedWith($json, $pointer, 'The "x-on-delete" at "'.$pointer.'" must be "restrict"; other values are not supported.');
+        self::assertRefusedWith($json, $pointer, 'The "x-on-delete" at "'.$pointer.'" must be "restrict", "nullify" or "cascade".');
     }
 
     /**
@@ -192,7 +195,7 @@ final class SchemaCheckerTest extends TestCase
      */
     public static function misplacedOnDelete(): iterable
     {
-        foreach (['"restrict"', '"nullify"', 'null'] as $value) {
+        foreach (['"restrict"', '"nullify"', '"cascade"', 'null'] as $value) {
             $schema = '{"x-on-delete":'.$value.'}';
             yield $value.' at the root' => [$schema, '/x-on-delete'];
             yield $value.' at a string' => ['{"properties":{"a":{"type":"string","x-on-delete":'.$value.'}}}', '/properties/a/x-on-delete'];
