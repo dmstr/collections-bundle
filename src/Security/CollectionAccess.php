@@ -19,20 +19,38 @@ use Symfony\Component\Security\Core\Exception\AuthenticationCredentialsNotFoundE
  * written past the API; asking the voters alone could then grant it, as a
  * role of the caller for example, or because every voter abstains.
  *
- * Nothing is remembered between calls, because the service may outlive the
- * request and its user.
+ * During a {@see TrustedRun} every permission is held, also one the host no
+ * longer knows.
+ *
+ * No decision is remembered between calls, because the service may outlive
+ * the request and its user, and a trusted run ends.
  */
 final readonly class CollectionAccess
 {
     public function __construct(
         private RegisteredPermissions $registeredPermissions,
         private AuthorizationCheckerInterface $authorizationChecker,
+        private ?TrustedRun $trustedRun = null,
     ) {
     }
 
-    /** Whether $permission is registered and granted to the caller. */
+    /**
+     * Whether the caller holds every permission, whatever its name. Ask for a
+     * condition of a query, where {@see self::grantedPermissions()} is not
+     * enough; {@see self::holds()} asks itself.
+     */
+    public function isTrusted(): bool
+    {
+        return true === $this->trustedRun?->isActive();
+    }
+
+    /** Whether $permission is registered and granted to the caller, or the caller is trusted. */
     public function holds(string $permission): bool
     {
+        // First: a collection may name a permission that is not registered any more.
+        if ($this->isTrusted()) {
+            return true;
+        }
         if (!$this->registeredPermissions->has($permission)) {
             return false;
         }
@@ -40,7 +58,7 @@ final readonly class CollectionAccess
         try {
             return $this->authorizationChecker->isGranted($permission);
         } catch (AuthenticationCredentialsNotFoundException) {
-            // No token, as on the command line or in a worker.
+            // No token, as in a worker or a command of the host.
             return false;
         }
     }
@@ -77,7 +95,8 @@ final readonly class CollectionAccess
     /**
      * Every registered permission the caller holds, for queries: a collection
      * passes {@see self::passesRead()} exactly when its read permission is
-     * null or in this list.
+     * null or in this list. A trusted caller ({@see self::isTrusted()})
+     * passes with every other name as well.
      *
      * @return list<string>
      */

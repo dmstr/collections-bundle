@@ -8,6 +8,7 @@ namespace Dmstr\Collections\Reference;
 
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Security\CollectionsPermissions;
+use Dmstr\Collections\Security\TrustedRun;
 use Dmstr\Collections\Validation\ItemDataValidator;
 use Dmstr\Collections\Validation\ItemDataViolation;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
@@ -28,6 +29,8 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  *     not tell whether the target exists); then {@see ReferenceResolver},
  *     which does not find an item of a collection whose read permission the
  *     caller lacks ({@see \Dmstr\Collections\State\ItemProvider}).
+ *     A trusted caller ({@see TrustedRun}) lacks neither permission; the
+ *     target must exist all the same.
  *
  * Every value that fails step 2 gets the one message
  * {@see self::MESSAGE_INVALID}, whatever the reason, so the answer reveals
@@ -56,6 +59,7 @@ final class ReferenceChecker
         private readonly ReferenceValueExtractor $extractor,
         private readonly ReferenceResolver $resolver,
         private readonly AuthorizationCheckerInterface $authorizationChecker,
+        private readonly ?TrustedRun $trustedRun = null,
     ) {
     }
 
@@ -92,7 +96,7 @@ final class ReferenceChecker
             if (ReferenceForm::matches($iri)) {
                 $field = $value->field;
                 if (null !== $field->collection) {
-                    $mayReadItems ??= $this->authorizationChecker->isGranted(CollectionsPermissions::ITEM_READ);
+                    $mayReadItems ??= true === $this->trustedRun?->isActive() || $this->authorizationChecker->isGranted(CollectionsPermissions::ITEM_READ);
                 }
                 if (null === $field->collection || $mayReadItems) {
                     $key = ReferenceEntry::keyOf($field->path(), $iri);

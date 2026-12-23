@@ -41,7 +41,7 @@ use Doctrine\Persistence\ManagerRegistry;
  * you throw: Doctrine's `wrapInTransaction()` would close the entity manager.
  *
  * Whoever asks learns the number of all items that block, but only the ones
- * they may read by name; without a login, as on the command line, none.
+ * they may read by name; without a login, as in a command of the host, none.
  */
 final class CollectionReferenceGuard
 {

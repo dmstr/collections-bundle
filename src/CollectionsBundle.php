@@ -51,6 +51,8 @@ use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Security\CollectionVoter;
 use Dmstr\Collections\Security\RegisteredPermissions;
 use Dmstr\Collections\Security\RegisteredPermissionsPass;
+use Dmstr\Collections\Security\TrustedResourceAccessChecker;
+use Dmstr\Collections\Security\TrustedRun;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
@@ -89,6 +91,9 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    write the items of a collection that names permissions of the host; the
  *    rule is in {@see CollectionAccess}, and {@see RegisteredPermissionsPass}
  *    collects the permissions the host knows;
+ *  - the {@see TrustedRun}, in which nothing of this is checked, for the
+ *    bundle's own commands only, and the {@see TrustedResourceAccessChecker},
+ *    which shows the fields of the bundle's resources there;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processors, the query {@see PublishedSchemaVersions}, the
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
@@ -146,11 +151,16 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(RegisteredPermissions::class)
             // The permissions, set by RegisteredPermissionsPass.
             ->args([[]]);
+        $services->set(TrustedRun::class)
+            ->args([service('request_stack')]);
         $services->set(CollectionAccess::class)
-            ->args([service(RegisteredPermissions::class), service('security.authorization_checker')]);
+            ->args([service(RegisteredPermissions::class), service('security.authorization_checker'), service(TrustedRun::class)]);
         $services->set(CollectionVoter::class)
             ->args([service(CollectionAccess::class)])
             ->tag('security.voter');
+        $services->set(TrustedResourceAccessChecker::class)
+            ->decorate('api_platform.security.resource_access_checker')
+            ->args([service('.inner'), service(TrustedRun::class)]);
 
         // Schemas and validation.
         $services->set(PublishedSchemaVersions::class)
@@ -185,6 +195,7 @@ final class CollectionsBundle extends AbstractBundle
                 service(ReferenceValueExtractor::class),
                 service(ReferenceResolver::class),
                 service('security.authorization_checker'),
+                service(TrustedRun::class),
             ]);
         $services->set(ReferenceIndex::class);
         $services->set(TargetLocks::class)

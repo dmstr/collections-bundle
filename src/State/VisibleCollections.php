@@ -38,6 +38,10 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  * pages would tell of hidden entries otherwise, and an entity loaded earlier
  * may hold permissions that have changed since. The permission to read or
  * write at all is checked by the `security` of the operation.
+ *
+ * Nothing is hidden from a trusted caller
+ * ({@see \Dmstr\Collections\Security\TrustedRun}), not even a collection
+ * whose read permission the host no longer registers.
  */
 final class VisibleCollections
 {
@@ -225,6 +229,11 @@ final class VisibleCollections
     /** {@see CollectionAccess::passesRead()} as condition of a query. */
     private function restrictToReadable(QueryBuilder $queryBuilder, string $alias): QueryBuilder
     {
+        if ($this->access->isTrusted()) {
+            // The list below has only registered permissions; a collection may name another one.
+            return $queryBuilder;
+        }
+
         $granted = $this->access->grantedPermissions();
         if ([] === $granted) {
             // `IN ()` is no valid SQL.
