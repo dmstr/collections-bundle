@@ -30,6 +30,8 @@ use Symfony\Component\Uid\Uuid;
 #[ORM\Entity]
 #[ORM\Table(name: 'collections_item_reference')]
 #[ORM\Index(name: 'idx_collections_item_reference_item', columns: ['item_id'])]
+#[ORM\Index(name: 'idx_collections_item_reference_target', columns: ['target_type', 'target_identifier'])]
+#[ORM\Index(name: 'idx_collections_item_reference_target_iri', columns: ['target_iri'])]
 #[ORM\UniqueConstraint(name: 'uniq_collections_item_reference_entry', columns: ['item_id', 'field_path', 'target_iri'])]
 class ItemReference
 {
