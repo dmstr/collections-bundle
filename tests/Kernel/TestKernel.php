@@ -11,6 +11,7 @@ use Dmstr\ApiPlatformUtils\ApiPlatformUtilsBundle;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\CollectionsBundle;
 use Dmstr\Collections\Command\CollectionsCommand;
+use Dmstr\Collections\Command\ItemsCommand;
 use Dmstr\Collections\Command\SchemaVersionDiscardCommand;
 use Dmstr\Collections\Security\TrustedResourceAccessChecker;
 use Dmstr\DoctrineAuditLog\DoctrineAuditLogBundle;
@@ -129,6 +130,7 @@ final class TestKernel extends Kernel implements CompilerPassInterface
     public const array COMMAND_ALIASES = [
         'host:collections' => CollectionsCommand::class,
         'host:drafts:drop' => SchemaVersionDiscardCommand::class,
+        'host:content' => ItemsCommand::class,
     ];
 
     /** A host that does not divide lists into pages. */

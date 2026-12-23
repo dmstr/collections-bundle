@@ -10,9 +10,14 @@ use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
 use Dmstr\Collections\Command\CollectionCreateCommand;
 use Dmstr\Collections\Command\CollectionDeleteCommand;
+use Dmstr\Collections\Command\CollectionItemsCommand;
 use Dmstr\Collections\Command\CollectionsCommand;
 use Dmstr\Collections\Command\CollectionUpdateCommand;
 use Dmstr\Collections\Command\CommandRunner;
+use Dmstr\Collections\Command\ItemCreateCommand;
+use Dmstr\Collections\Command\ItemDeleteCommand;
+use Dmstr\Collections\Command\ItemReplaceCommand;
+use Dmstr\Collections\Command\ItemsCommand;
 use Dmstr\Collections\Command\SchemaVersionCreateCommand;
 use Dmstr\Collections\Command\SchemaVersionDiscardCommand;
 use Dmstr\Collections\Command\SchemaVersionPublishCommand;
@@ -300,6 +305,12 @@ final class CollectionsBundle extends AbstractBundle
                 SchemaVersionDiscardCommand::class,
                 SchemaVersionPublishCommand::class,
             ],
+            ItemOperations::class => [
+                ItemsCommand::class,
+                ItemCreateCommand::class,
+                ItemReplaceCommand::class,
+                ItemDeleteCommand::class,
+            ],
         ] as $operations => $commands) {
             foreach ($commands as $command) {
                 $services->set($command)
@@ -307,6 +318,9 @@ final class CollectionsBundle extends AbstractBundle
                     ->tag('console.command');
             }
         }
+        $services->set(CollectionItemsCommand::class)
+            ->args([service(CommandRunner::class), service(ItemOperations::class), service('api_platform.iri_converter')])
+            ->tag('console.command');
 
         // The lifecycle of collections and their schemas.
         $services->set(LifecycleTransaction::class)

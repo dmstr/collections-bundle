@@ -39,6 +39,11 @@ final class CommandInputTest extends WebTestCase
         'collections:schema-versions:replace' => ['slug', 'version'],
         'collections:schema-versions:discard' => ['slug', 'version'],
         'collections:schema-versions:publish' => ['slug', 'version'],
+        'collections:items' => ['slug'],
+        'collections:items:create' => ['slug'],
+        'collections:items:replace' => ['slug', 'id'],
+        'collections:items:delete' => ['slug', 'id'],
+        'collections:collection-items' => ['iri'],
     ];
 
     protected function setUp(): void
@@ -201,6 +206,18 @@ final class CommandInputTest extends WebTestCase
 
         self::assertSame(0, $this->application(['command' => 'host:drafts:drop', 'slug' => 'news', 'version' => '2', '--draft-token' => $this->draftToken('news')])[0]);
         self::assertCount(1, $this->rows()['collections_schema_version']);
+
+        $this->insertItem('news', '019b4a7c-3f2e-7d15-8a6b-c0d1e2f3a4b5');
+        foreach ([['slug' => 'news'], ['slug' => 'news', 'id' => '019b4a7c'], ['slug' => 'news', '--filter' => ['page=0']], []] as $arguments) {
+            [$exitCode, $output, $errors] = $this->application(['command' => 'collections:items'] + $arguments);
+            // The usage in the message about a missing argument has the name.
+            $errors = str_replace('collections:items', 'host:content', $errors);
+            self::assertSame([$exitCode, $output, $errors], $this->application(['command' => 'host:content'] + $arguments));
+            self::assertNotSame('', $output.$errors);
+        }
+        [, $help] = $this->application(['command' => 'host:content', '--help' => true]);
+        self::assertStringContainsString('host:content products --filter=', $help);
+        self::assertStringNotContainsString('collections:items', $help);
     }
 
     private function boot(string $environment): void

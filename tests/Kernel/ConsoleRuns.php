@@ -117,6 +117,8 @@ trait ConsoleRuns
         self::assertIsArray($refusal, $message);
         self::assertSame([$status, $expected['detail']], [$refusal['status'], $refusal['detail']], $message);
         self::assertSame(self::violations($expected), self::violations($refusal), $message);
+        $more = array_flip(['blockers', 'totalBlockers', 'limit']);
+        self::assertSame(array_intersect_key($expected, $more), array_intersect_key($refusal, $more), $message);
         self::assertSame($before, $this->rows(), $message);
 
         [$tableExitCode, $output, $errors] = $this->command($command, $arguments);
