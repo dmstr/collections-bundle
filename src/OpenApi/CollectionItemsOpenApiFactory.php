@@ -120,12 +120,14 @@ final class CollectionItemsOpenApiFactory implements OpenApiFactoryInterface
     private const array DETAILS = [
         'get' => self::DETAILS_READ,
         'list' => self::DETAILS_READ,
-        'create' => 'The data must match schema version %d, the newest published one.',
-        'replace' => 'The whole content is replaced and must match schema version %d, the newest published one, to which an outdated item is lifted. An item that does not exist is not created.',
-        'delete' => Item::DELETE_DESCRIPTION,
+        'create' => 'The data must match schema version %d, the newest published one. '.self::DETAILS_CONFLICT,
+        'replace' => 'The whole content is replaced and must match schema version %d, the newest published one, to which an outdated item is lifted. An item that does not exist is not created. '.self::DETAILS_CONFLICT,
+        'delete' => Item::DELETE_DESCRIPTION.' '.self::DETAILS_CONFLICT,
     ];
 
-    private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`).';
+    private const string DETAILS_READ = 'New items follow schema version %d, the newest published one; an item stored on an older version keeps the data of that version (see `schemaVersion`) and is `outdated` (see `status`). So is an item that no longer matches its own version, because a deletion removed a reference; `statusCause` tells the two apart.';
+
+    private const string DETAILS_CONFLICT = 'When the request collides with a simultaneous one, nothing is changed, the answer is 409, and the request can be repeated.';
 
     private const string SLUG_PATTERN = '/^[A-Za-z0-9._~-]+$/';
 

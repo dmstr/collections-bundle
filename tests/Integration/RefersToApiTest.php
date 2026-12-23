@@ -105,7 +105,7 @@ final class RefersToApiTest extends WebTestCase
         $list = $this->json('GET', self::EVERYWHERE.'?refersTo='.self::TARGET, self::READ);
         self::assertSame(self::EVERYWHERE, $list['@id']);
         self::assertSame('hydra:Collection', $list['@type']);
-        $expected = ['@id' => $iri, '@type' => 'Item', 'id' => basename($iri), 'data' => ['title' => 'Chair'], 'schemaVersion' => 1, 'status' => 'valid', 'statusReason' => null];
+        $expected = ['@id' => $iri, '@type' => 'Item', 'id' => basename($iri), 'data' => ['title' => 'Chair'], 'schemaVersion' => 1, 'status' => 'valid', 'statusCause' => null, 'statusReason' => null];
         self::assertEquals([$expected], $list['hydra:member']);
 
         $this->client->request('GET', self::EVERYWHERE.'?refersTo='.self::TARGET, server: ['HTTP_ACCEPT' => 'application/json', 'HTTP_X_TEST_USER' => 'alice', 'HTTP_X_TEST_PERMISSIONS' => self::READ]);

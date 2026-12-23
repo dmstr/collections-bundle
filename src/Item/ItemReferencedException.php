@@ -8,7 +8,11 @@ namespace Dmstr\Collections\Item;
 
 use Dmstr\Collections\Reference\ReferenceBlockers;
 
-/** The {@see ItemWriter} refused to delete an item, because other items refer to it; nothing was changed. */
+/**
+ * The {@see ItemWriter} refused to delete an item, because other items refer
+ * to it, or to one that would be deleted with it, with the rule `restrict`;
+ * nothing was changed.
+ */
 final class ItemReferencedException extends \RuntimeException
 {
     public function __construct(public readonly ReferenceBlockers $blockers)

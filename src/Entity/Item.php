@@ -18,6 +18,7 @@ use ApiPlatform\OpenApi\Model\Operation as OpenApiOperation;
 use ApiPlatform\OpenApi\Model\Parameter;
 use ApiPlatform\OpenApi\Model\Response;
 use Dmstr\Collections\Filter\ReservedParameterNames;
+use Dmstr\Collections\Reference\DeletionResult;
 use Dmstr\Collections\Reference\ReferenceForm;
 use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\ItemChangeProcessor;
@@ -48,14 +49,17 @@ use Symfony\Component\Uid\Uuid;
  * `/collection-items` lists the items of all readable collections that refer
  * to an IRI. It is no way to reach a single item, whose IRI keeps the slug.
  *
- * The output is an envelope of exactly five fields besides `@id` and `@type`,
+ * The output is an envelope of exactly six fields besides `@id` and `@type`,
  * all of them always present:
  *  - `id`: the UUID of the item;
  *  - `schemaVersion`: the number of the schema version the data belongs to
  *    (an integer, the version within the collection, not the version's UUID);
- *  - `status`: `outdated` while a newer schema version is published,
- *    otherwise `valid` ({@see ItemStatus});
- *  - `statusReason`: why it is outdated, null when it is valid;
+ *  - `status`: `outdated` while a newer schema version is published, or when
+ *    a deletion removed a reference and the data no longer matches its own
+ *    schema version, otherwise `valid` ({@see ItemStatus});
+ *  - `statusCause`: which of the two it is, null when it is valid
+ *    ({@see ItemStatusCause});
+ *  - `statusReason`: the same as text, null when it is valid;
  *  - `data`: the content.
  * POST and PUT read `{"data": {...}}` themselves ({@see ItemCreateProcessor},
  * {@see ItemChangeProcessor}) and store the item on the newest published
@@ -111,7 +115,7 @@ use Symfony\Component\Uid\Uuid;
             uriVariables: [
                 'slug' => new Link(fromClass: ContentCollection::class, identifiers: ['slug'], toProperty: 'collection'),
             ],
-            openapi: new OpenApiOperation(responses: [413 => new Response(self::TOO_LARGE)]),
+            openapi: new OpenApiOperation(responses: [409 => new Response(self::COLLISION), 413 => new Response(self::TOO_LARGE)]),
             security: "is_granted('".CollectionsPermissions::ITEM_WRITE."')",
             validate: false,
             deserialize: false,
@@ -127,7 +131,7 @@ use Symfony\Component\Uid\Uuid;
             inputFormats: ['jsonld' => ['application/ld+json'], 'json' => ['application/json']],
             openapi: new OpenApiOperation(
                 responses: [
-                    409 => new Response(self::AMBIGUOUS_ID),
+                    409 => new Response(self::AMBIGUOUS_ID.' Or: '.self::COLLISION),
                     413 => new Response(self::TOO_LARGE),
                     415 => new Response('The content type is missing or not supported.'),
                 ],
@@ -158,7 +162,7 @@ use Symfony\Component\Uid\Uuid;
             name: self::OPERATION_DELETE,
         ),
     ],
-    // `statusReason` is null for a valid item, not absent.
+    // `statusCause` and `statusReason` are null for a valid item, not absent.
     normalizationContext: ['groups' => [self::GROUP_READ], 'skip_null_values' => false],
     denormalizationContext: ['groups' => [self::GROUP_WRITE]],
     provider: ItemProvider::class,
@@ -172,8 +176,11 @@ class Item
 {
     use TimestampsTrait;
 
-    /** The reason of an outdated item that has none stored. */
+    /** The reason of an outdated item that has none stored, when a newer schema version is published. */
     public const string DEFAULT_STATUS_REASON = 'A newer schema version is published.';
+
+    /** The same when a deletion removed a reference. */
+    public const string DEFAULT_REFERENCE_REMOVED_REASON = 'A deletion removed a reference, and the data no longer matches its schema version.';
 
     /** Name of the item operation; the item IRI is built from it. */
     public const string OPERATION_GET = 'collections_item_get';
@@ -192,12 +199,13 @@ class Item
     public const string GROUP_WRITE = 'collections:item:write';
 
     /** What the API documentation says about deleting, also at the concrete operations. */
-    public const string DELETE_DESCRIPTION = 'An item that other items refer to is not deleted. A reference to itself does not count.';
+    public const string DELETE_DESCRIPTION = 'When other items refer to the item, `x-on-delete` of each reference field decides, as the schema that the referring item follows has it (see its `schemaVersion`): `restrict`, also when it is missing, refuses the deletion, `nullify` removes the reference, and `cascade` deletes the referring item too, to which the same applies in turn. All of it happens or nothing, whatever the caller may read or write. A reference to itself does not count.';
 
     /** Texts of the API documentation several operations share. */
     private const string ID_DESCRIPTION = 'The UUID of the item, or its first 8 or more hexadecimal digits when no other item of the collection starts with them.';
     private const string AMBIGUOUS_ID = 'The id is shortened, and several items of the collection start with it.';
-    private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or other items refer to the item: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference.';
+    private const string COLLISION = 'The request collided with a simultaneous one. Nothing was changed, and it can be repeated.';
+    private const string NOT_DELETED = self::AMBIGUOUS_ID.' Or items refer with the rule `restrict` to the item or to one that would be deleted with it: `totalBlockers` is their number, `blockers` lists those the caller may read, at most 20, each with the IRI `item`, the slug `collection` and the paths `fields` that hold the reference. Or more than '.DeletionResult::MAX_ITEMS.' other items would be deleted or changed, a number the answer has as `limit`. In every case nothing is deleted or changed. Or: '.self::COLLISION;
     private const string REFERS_TO_DESCRIPTION = 'Only items that refer to this IRI, spelled as in the data of the items. It is not resolved: one that nothing refers to gives an empty list.';
     private const array REFERS_TO_SCHEMA = ['type' => 'string', 'format' => 'iri-reference', 'maxLength' => ReferenceForm::MAX_LENGTH];
     private const string TOO_LARGE = 'The request body is larger than 64 KiB.';
@@ -222,16 +230,21 @@ class Item
     private array $data;
 
     /**
-     * Why the item is still on an older schema version, null for no
-     * particular reason; {@see self::getStatusReason()} is what a caller
-     * sees. Deliberately without a native type: the OpenAPI document names
-     * the first property typed as string as the label of the resource, and
-     * would publish this internal name.
+     * Why the item is outdated, as text, null for no particular reason;
+     * alone it does not make the item outdated.
+     * {@see self::getStatusReason()} is what a caller sees. Deliberately
+     * without a native type: the OpenAPI document names the first property
+     * typed as string as the label of the resource, and would publish this
+     * internal name.
      *
      * @var string|null
      */
     #[ORM\Column(name: 'status_reason', type: Types::TEXT, nullable: true)]
     private $statusReason = null;
+
+    /** Only ever {@see ItemStatusCause::ReferenceRemoved}; {@see self::getStatusCause()} is what a caller sees. */
+    #[ORM\Column(name: 'status_cause', type: Types::STRING, length: 32, nullable: true, enumType: ItemStatusCause::class)]
+    private ?ItemStatusCause $statusCause = null;
 
     /** Not stored, see {@see self::setCurrentVersion()}. */
     private ?int $currentVersion = null;
@@ -302,27 +315,71 @@ class Item
         $this->currentVersion = $currentVersion;
     }
 
-    /** Without a published version, and before {@see self::setCurrentVersion()}, an item is valid. */
-    #[ApiProperty(description: 'Whether the item is up to date: `outdated` while a newer schema version of the collection is published than the one its data belongs to.')]
+    /**
+     * Without a published version, and before {@see self::setCurrentVersion()},
+     * only a removed reference makes an item outdated.
+     */
+    #[ApiProperty(description: 'Whether the item is up to date: `outdated` while a newer schema version of the collection is published than the one its data belongs to, or when a deletion removed a reference and the data no longer matches its own schema version. `statusCause` tells which.')]
     #[Groups([self::GROUP_READ])]
     public function getStatus(): ItemStatus
     {
-        return null === $this->currentVersion || $this->currentVersion === $this->schemaVersion->getVersion()
-            ? ItemStatus::Valid
-            : ItemStatus::Outdated;
+        return null === $this->getStatusCause() ? ItemStatus::Valid : ItemStatus::Outdated;
     }
 
-    /** Why the item is outdated, null when it is valid; relies on {@see self::setCurrentVersion()} as the status does. */
-    #[ApiProperty(description: 'Why the item is outdated, null when it is valid.', writable: false)]
+    /**
+     * Why the item is outdated, null when it is valid; relies on
+     * {@see self::setCurrentVersion()} as the status does. A removed
+     * reference wins, because the data then breaks even its own version.
+     */
+    #[ApiProperty(description: 'Why the item is outdated, null when it is valid: `newer_schema_version` when a newer schema version is published, `reference_removed` when a deletion removed a reference and the data no longer matches its own schema version, also when both apply.', writable: false)]
+    #[Groups([self::GROUP_READ])]
+    public function getStatusCause(): ?ItemStatusCause
+    {
+        if (ItemStatusCause::ReferenceRemoved === $this->statusCause) {
+            return $this->statusCause;
+        }
+
+        return null === $this->currentVersion || $this->currentVersion === $this->schemaVersion->getVersion()
+            ? null
+            : ItemStatusCause::NewerSchemaVersion;
+    }
+
+    /** {@see self::getStatusCause()} as text: the stored one, or a default for the cause. */
+    #[ApiProperty(description: 'Why the item is outdated, as text, null when it is valid.', writable: false)]
     #[Groups([self::GROUP_READ])]
     public function getStatusReason(): ?string
     {
-        return ItemStatus::Valid === $this->getStatus() ? null : $this->statusReason ?? self::DEFAULT_STATUS_REASON;
+        return match ($this->getStatusCause()) {
+            null => null,
+            ItemStatusCause::NewerSchemaVersion => $this->statusReason ?? self::DEFAULT_STATUS_REASON,
+            ItemStatusCause::ReferenceRemoved => $this->statusReason ?? self::DEFAULT_REFERENCE_REMOVED_REASON,
+        };
     }
 
     /** Stores the reason to tell while the item is outdated, null for the default one. */
     public function setStatusReason(?string $statusReason): void
     {
         $this->statusReason = $statusReason;
+    }
+
+    /** Makes the item outdated, because a deletion removed a reference and the data no longer matches its schema version. */
+    public function markReferenceRemoved(string $reason): void
+    {
+        $this->statusReason = $reason;
+        $this->statusCause = ItemStatusCause::ReferenceRemoved;
+    }
+
+    /**
+     * Forgets the stored reason and cause, once the data is valid again.
+     *
+     * @return bool whether anything was stored
+     */
+    public function clearStatus(): bool
+    {
+        $stored = null !== $this->statusReason || null !== $this->statusCause;
+        $this->statusReason = null;
+        $this->statusCause = null;
+
+        return $stored;
     }
 }

@@ -37,6 +37,8 @@ Version 0.5.0 lets clients filter and sort the items of a collection by the fiel
 
 Version 0.6.0 protects references: an item that other items refer to can no longer be deleted (see [Deleting an item](#deleting-an-item)), a host application can ask the same for its own entities before it deletes them (see [Protecting entities of the host](#protecting-entities-of-the-host)), and the parameter `refersTo` finds the items that refer to something (see [Finding what refers to an IRI](#finding-what-refers-to-an-iri)). It has breaking changes and a migration; the [changelog](./CHANGELOG.md) names them.
 
+Version 0.7.0 lets a schema say what happens to an item when something it refers to is deleted: the deletion is refused, the reference is removed, or the item is deleted as well (see [`x-on-delete`](#x-on-delete)). The rules apply to items and, through the guard, to entities of the host. An item that no longer matches its schema without a removed reference is `outdated`, and `statusCause` tells why (see [Status of an item](#status-of-an-item)). It has breaking changes and a migration; the [changelog](./CHANGELOG.md) names them.
+
 There is no console command.
 
 ## Requirements
@@ -95,14 +97,16 @@ All tables carry the prefix `collections_` and a UUID primary key `id`, plus `cr
 |---|---|---|
 | `collections_collection` | `ContentCollection` | `slug` (unique, fixed), `name`, `group_name` (optional free text that groups collections in lists), `priority` (integer, position in lists, ascending, default 0), `read_permission` and `write_permission` (the permissions the collection names, at most 255 characters, null for none; see [Permissions per collection](#permissions-per-collection)) |
 | `collections_schema_version` | `SchemaVersion` | `collection_id`, `version` (unique per collection), `status` (`draft` or `published`; at most one draft per collection, a partial unique index), `schema` (`json`, see [How schemas are stored](#how-schemas-are-stored)), `revision` (counts the writes of the row; Doctrine refuses to write a version that was read at an older one) |
-| `collections_item` | `Item` | `collection_id`, `schema_version_id`, `data` (JSONB), `status_reason` (text, null for none; see [Status of an item](#status-of-an-item)) |
+| `collections_item` | `Item` | `collection_id`, `schema_version_id`, `data` (JSONB), `status_reason` (text, null for none) and `status_cause` (`reference_removed`, null for none; see [Status of an item](#status-of-an-item)) |
 | `collections_item_reference` | `ItemReference` | the reference index: `item_id` (foreign key, `ON DELETE CASCADE`), `field_path`, `target_iri`, `target_type`, `target_identifier`, `target_collection_id` (no foreign key); unique per `item_id`, `field_path`, `target_iri`; no timestamps (see [References](#references)) |
 
 The migration `Version20261222130000` adds `read_permission` and `write_permission`; existing collections name no permission and stay as accessible as before. Migrating down drops both columns with their values, so afterwards only the permissions of the bundle guard the items.
 
-The migration `Version20261222140000` adds `status_reason`, null for existing items. Migrating down drops the column with its values; whether an item is outdated is not stored and does not depend on it.
+The migration `Version20261222140000` adds `status_reason`, null for existing items. Migrating down drops the column with its values; whether an item is outdated does not depend on it.
 
-The migration `Version20261223090000` adds two indexes to `collections_item_reference`, one on `target_type` and `target_identifier`, which the checks before a deletion use, and one on `target_iri` for the parameter `refersTo`. No row changes, but saving items waits while the indexes are built. Migrating down drops them.
+The migration `Version20261223090000` adds two indexes to `collections_item_reference`, one on `target_type` and `target_identifier`, which every deletion uses to find the referring items, and one on `target_iri` for the parameter `refersTo`. No row changes, but saving items waits while the indexes are built. Migrating down drops them.
+
+The migration `Version20261223100000` adds `status_cause`, null for existing items. Migrating down drops the column with its values: an item on the current schema version that no longer matches it, because a deletion removed a reference, then looks `valid` again, and migrating up does not bring the cause back.
 
 The entity is called `ContentCollection` rather than `Collection` to avoid confusion with Doctrine's `Collection` interface.
 
@@ -216,7 +220,7 @@ Both throw a `PublishedSchemaVersionChangedException`. DQL and direct SQL bypass
 - **References:** `$ref` is `#` or `#/<JSON pointer>` and points to a place of the same schema where a schema stands, for example below `$defs` or `properties`. URLs, files, relative URIs, anchors (`#name`) and references to other parts such as `#/const` are refused. Recursion through properties or array items is fine; a cycle that never reaches one is refused.
 - **Refused keywords:** `$id`, `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` and `$recursiveAnchor`, because they can change where a reference resolves. This check and the one of the form of `$ref` do not know where a key stands, so a property with one of these names, `$ref` included, is refused as well.
 - **Reference fields** are well-formed, in a supported place (see [Where reference fields may stand](#where-reference-fields-may-stand)) and do not name `ContentCollection` or `SchemaVersion` as their resource.
-- **`x-on-delete`** stands on a reference field only and is `restrict` (see [`x-on-delete`](#x-on-delete)).
+- **`x-on-delete`** stands on a reference field only and is `restrict`, `nullify` or `cascade` (see [`x-on-delete`](#x-on-delete)).
 
 Other unknown keywords (`x-…`) and unknown formats are allowed. What stands in `const`, `default`, `enum` and `examples` is data and is not checked against the meta-schema; size, depth, `$ref`, the refused keywords and the markers of reference fields are checked there as well.
 
@@ -300,7 +304,7 @@ The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPe
 | `collections:schema_write` | create, change and delete collections, name the permissions of a collection, create, change and discard drafts, and see what is not published | `POST /api/collections`, `PATCH` and `DELETE /api/collections/{slug}`, `POST /api/collections/{slug}/schema-versions`, `PUT` and `DELETE /api/collections/{slug}/schema-versions/{version}`; also decides on every path whether unpublished collections and drafts are visible, and shows collections and schema versions, but not items, without the read permission of the collection |
 | `collections:schema_publish` | publish a draft schema version | `POST /api/collections/{slug}/schema-versions/{version}/publish` |
 | `collections:item_read` | read collections, their schema versions and their items | `GET /api/collections`, `GET /api/collections/{slug}`, `GET /api/collections/{slug}/schema-versions`, `GET /api/collections/{slug}/schema-versions/{version}`, `GET /api/collections/{slug}/items`, `GET /api/collections/{slug}/items/{id}` and `GET /api/collection-items`; also when an item is saved with a reference to an item (`x-collection`, see [References](#references)), and for the list of items that keep something from being deleted (see [Deleting an item](#deleting-an-item)) |
-| `collections:item_write` | create, update and delete the items of a collection | `POST /api/collections/{slug}/items`, `PUT` and `DELETE /api/collections/{slug}/items/{id}` |
+| `collections:item_write` | create, update and delete the items of a collection; a deletion can also delete or change items the caller may not write (see [`x-on-delete`](#x-on-delete)) | `POST /api/collections/{slug}/items`, `PUT` and `DELETE /api/collections/{slug}/items/{id}` |
 
 The permissions are abstract: the bundle grants none of them to any role and ships no voter that decides them. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter. The operations check them with `is_granted('collections:…')`; a voter that abstains means access denied unless the application's access decision strategy says otherwise. An anonymous request gets the firewall's answer (usually 401), an authenticated one without the permission 403. Both are decided before the slug is looked up, so they do not tell whether a collection exists.
 
@@ -586,13 +590,14 @@ Answers always contain the complete UUID, in `@id` as well as in `id`. A short i
 
 ### Envelope
 
-An item is returned as an envelope of five fields besides the JSON-LD keys, all of them always present:
+An item is returned as an envelope of six fields besides the JSON-LD keys, all of them always present:
 
 - `id`: the UUID of the item;
 - `schemaVersion`: the number of the schema version the data belongs to (an integer within the collection, not the UUID of the version);
 - `data`: the content, as stored;
 - `status`: `valid` or `outdated` (see [Status of an item](#status-of-an-item));
-- `statusReason`: why the item is outdated, `null` when it is valid.
+- `statusCause`: why the item is outdated, for programs: `newer_schema_version` or `reference_removed`, `null` when it is valid;
+- `statusReason`: the same as text for people, `null` when it is valid.
 
 ```http
 GET /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
@@ -611,15 +616,28 @@ Accept: application/ld+json
         "price": 12.5
     },
     "status": "valid",
+    "statusCause": null,
     "statusReason": null
 }
 ```
 
 ### Status of an item
 
-When a newer schema version is published, existing items are not migrated: they keep their data and their `schemaVersion`, which tells a client which schema the data follows, and are `outdated` from then on. `statusReason` is `A newer schema version is published.`, or the text in the column `status_reason` when there is one; the bundle itself does not write one. A draft changes nothing, and in a collection without a published version every item is `valid`.
+An item is `outdated` for one of two reasons, which `statusCause` tells apart:
 
-An outdated item can be read and deleted like any other. It becomes `valid` with the next accepted change: a `PUT` whose data is valid against the newest published version lifts it to that version and clears the stored reason, even when the data stays the same. A `PUT` whose data is not valid there is 422 with the violations against the newest version, and the item stays as it is.
+- `newer_schema_version`: a newer schema version is published than the one the item follows. Existing items are not migrated: they keep their data and their `schemaVersion`, which tells a client which schema the data follows. `statusReason` is `A newer schema version is published.`, or the text in the column `status_reason` when there is one; the bundle itself writes none for this cause. A draft changes nothing.
+- `reference_removed`: a deletion removed a reference from the data (see [`x-on-delete`](#x-on-delete)), and the data no longer matches the schema version the item follows, for example because the field is required. This also happens to an item on the current version. `statusReason` names the fields as paths of the [reference index](#reference-index), never what they referred to: `A deletion removed a reference at /owner, and the data no longer matches its schema version.`
+
+When both apply, `statusCause` is `reference_removed`, because the data does not even match its own version. An item that still matches its version without the reference keeps the status it had.
+
+An outdated item can be read and deleted like any other. It becomes `valid` with the next accepted change: a `PUT` whose data is valid against the newest published version lifts it to that version and clears the stored cause and reason, even when the data stays the same. A `PUT` whose data is not valid there is 422 with the violations against the newest version, and the item stays as it is.
+
+How a deletion decides whether an item becomes `outdated`:
+
+- The data is checked against the item's own schema version with and without the reference, and only violations that are new count. An item whose data did not match before, or only seems not to because an empty object is stored as `[]`, does not become outdated by that alone.
+- Violations are compared by path and message. When an array element is removed, the elements after it move up, so an old violation at one of them has another path and counts as new. At most 20 violations are looked at: beyond that a new one can go unnoticed, and an old one can appear as new. So only an item whose data already had violations can wrongly become outdated or wrongly stay as it is.
+- When the schema version cannot be applied at all, the reference is removed all the same and the item becomes outdated; `statusReason` then ends with `and the data cannot be checked against its schema version.`
+- When a later deletion removes another reference from an item that has the cause `reference_removed` already, cause and text stay as they are.
 
 ### Filtering and sorting the list
 
@@ -701,7 +719,7 @@ Accept: application/ld+json
 {"data": {"title": "Table", "price": 49}}
 ```
 
-The bundle validates `data` against the newest published schema version of the collection and stores the item on that version; the answer is 201 with the envelope. Drafts never count. When the collection has no published version, a caller with `collections:schema_write` gets 422, because there is nothing to validate against, and everybody else 404. When the caller may see the collection but lacks the write permission it names, the answer is 403, before the body is read. The content type of the request is not checked.
+The bundle validates `data` against the newest published schema version of the collection and stores the item on that version; the answer is 201 with the envelope. Drafts never count. When the collection has no published version, a caller with `collections:schema_write` gets 422, because there is nothing to validate against, and everybody else 404. When the caller may see the collection but lacks the write permission it names, the answer is 403, before the body is read. The content type of the request is not checked. When the request collides with a simultaneous one, the answer is 409 (see [Collisions](#collisions)).
 
 ### Replacing an item
 
@@ -718,20 +736,21 @@ Accept: application/ld+json
 - The data is checked like that of a new item, against the newest published schema version, whichever version the item is on. The answer is 200 with the envelope.
 - `PUT` never creates an item; an unknown id is 404.
 - The content type is `application/ld+json` or `application/json`; any other or a missing one is 415.
-- Sending the content an up-to-date item already has, in whatever key order, is 200 and writes nothing.
+- Sending the content a `valid` item already has, in whatever key order, is 200 and writes nothing.
 - The last writer wins. Changes of the same item are carried out one after the other, and there is no token or version by which a client could notice that somebody else has changed the item since it was read.
 - When a target of a reference is deleted while the item is being saved, the answer is 422 as for every missing target (see [Locks](#locks)).
+- When the request collides with a simultaneous one, the answer is 409 (see [Collisions](#collisions)).
 - When a schema version is published while a change is running, the item may end up on the version before it and be `outdated`.
 
 ### Deleting an item
 
-`DELETE` removes the item and its entries in the reference index for good and answers 204, provided that no other item refers to it.
+`DELETE` removes the item and its entries in the reference index for good and answers 204. When other items refer to it, the schemas of these items decide what happens to them (see [`x-on-delete`](#x-on-delete)): the reference is removed, the referring item is deleted as well, or the deletion is refused. The answer 204 does not tell whether other items were deleted or changed.
 
 ```http
 DELETE /api/collections/products/items/0193f0a8-5c2e-7c41-9d6e-2f1b8a4c7e10
 ```
 
-An item that other items refer to is not deleted: the answer is 409, and nothing changes. For an item of the collection `people` that three items refer to, one of them in a collection the caller may not read:
+The deletion is refused when an item with the rule `restrict` would keep a reference to something that is deleted: the answer is 409, and nothing changes. For an item of the collection `people` that three items refer to with this rule, one of them in a collection the caller may not read:
 
 ```http
 DELETE /api/collections/people/items/0193f0a2-1b7d-7a90-8c35-6e4d2f0b9a18
@@ -760,12 +779,50 @@ Accept: application/json
 }
 ```
 
-- `blockers` lists the items that refer to it, by id and at most 20: the IRI of the item, the slug of its collection, and the fields that hold the reference, as paths of the [reference index](#reference-index) with `*` for array elements. It names only items the caller may read, and is empty for a caller without `collections:item_read`.
-- `totalBlockers` is the number of all items that refer to it, also those the caller may not read. An item with several references counts once.
+- `blockers` lists the items that refuse the deletion, by id and at most 20: the IRI of the item, the slug of its collection, and the fields, as paths of the [reference index](#reference-index) with `*` for array elements. Only the fields with a blocking reference are named, not others of the item that refer to the same target with another rule. The list names only items the caller may read, and is empty for a caller without `collections:item_read`.
+- `totalBlockers` is the number of all these items, of the whole chain and also those the caller may not read. An item with several references counts once.
+- A blocker need not refer to the item in the request: it may refer to another one that would be deleted with it.
 - A reference of the item to itself does not count.
-- To delete the item, remove the references first, by changing or deleting the items that hold them. Of two items that refer to each other, one has to give up its reference before the other can be deleted. When the schema requires the field, it has to refer to something else instead; where there is nothing else, neither item can be deleted before a new schema version makes the field optional.
-- In JSON-LD the `@type` is `DeletionBlocked` and not that of other errors. With API Platform's option `hydra_prefix`, `title` and `description` have no prefix here, while other errors have `hydra:title` and `hydra:description`.
-- The other 409 of this operation, for a short id that is ambiguous, has neither `blockers` nor `totalBlockers`.
+- To delete the item, remove the blocking references first, by changing or deleting the items that hold them. Of two items that refer to each other with `restrict`, one has to give up its reference before the other can be deleted. When the schema requires the field, it has to refer to something else instead; where there is nothing else, neither item can be deleted before a new schema version makes the field optional or gives it another rule and the item is lifted to it.
+
+One deletion deletes or changes at most 1000 other items. The item in the request does not count, and every other item counts once, however many of its fields are concerned. With more than that the answer is 409 as well, and nothing changes:
+
+```json
+{
+    "type": "/errors/409",
+    "title": "An error occurred",
+    "status": 409,
+    "detail": "It cannot be deleted, because more than 1000 other items would be deleted or changed.",
+    "limit": 1000
+}
+```
+
+An answer never has both `blockers` and `limit`. When more than 1000 items would be deleted along, it is the limit, because it is not known then which items would survive and block. Otherwise blockers come first, also when more than 1000 items would lose a reference.
+
+The 409 answers of this operation all have the `type` `/errors/409`; tell them apart by their fields:
+
+| Field | JSON-LD `@type` | Meaning |
+|---|---|---|
+| `blockers` and `totalBlockers` | `DeletionBlocked` | items refuse the deletion |
+| `limit` | `DeletionLimitExceeded` | too many other items would be deleted or changed |
+| neither | that of other errors | a short id is ambiguous, or the request collided with a simultaneous one (see [Collisions](#collisions)); `detail` tells which |
+
+With API Platform's option `hydra_prefix`, `title` and `description` have no prefix in the first two, while other errors have `hydra:title` and `hydra:description`.
+
+### Collisions
+
+Requests that save or delete items wait for each other when they concern the same ones (see [Locks](#locks)). Two of them can wait for each other in a circle, for example a deletion that has to change an item and a `PUT` of that item that refers to what is being deleted. PostgreSQL then ends one of the two, which is answered with 409 for `POST`, `PUT` and `DELETE`:
+
+```json
+{
+    "type": "/errors/409",
+    "title": "An error occurred",
+    "status": 409,
+    "detail": "The request collided with a simultaneous one. Nothing was changed, and it can be repeated."
+}
+```
+
+Nothing was changed, and the same request can be sent again. The bundle does not repeat it by itself.
 
 ### Order of the checks
 
@@ -776,9 +833,9 @@ Accept: application/json
 3. 403 when the caller lacks the write permission the collection names;
 4. 404 when the collection has no such item or the id is none, 409 when a short id is ambiguous;
 5. for `PUT`: 415 for the content type, 413 for a body that is too large, 400 for one that is not `{"data": {...}}` or nested too deep, 422 for the data;
-6. for `DELETE`: 409 when other items refer to the item.
+6. for `DELETE`: 409 when items refuse the deletion or too many would be deleted or changed (see [Deleting an item](#deleting-an-item)).
 
-A hidden collection therefore answers exactly like an unknown slug, whatever id or body is sent. An item that another caller deletes in the meantime is 404.
+A hidden collection therefore answers exactly like an unknown slug, whatever id or body is sent. An item that another caller deletes in the meantime is 404. The 409 for a [collision](#collisions) can take the place of the answers that are decided under a lock: of a deletion, and of a `PUT` whose data was accepted.
 
 ### Writing items from PHP
 
@@ -789,14 +846,17 @@ The service `Dmstr\Collections\Item\ItemWriter` is the way to write items from P
 | `create($collection, $data)` | Creates an item and returns it. |
 | `replace($collection, $id, $data)` | Replaces the content of the item with this id, complete or short, and returns the item. |
 | `update($item, $data)` | The same for an item the caller holds as object. |
-| `delete($collection, $id)` | Deletes the item with this id, complete or short, unless other items refer to it. |
+| `delete($collection, $id)` | Deletes the item with this id, complete or short, and does to the items that refer to it what their schemas say (see [`x-on-delete`](#x-on-delete)). |
 | `resolve($collection, $id)` | Returns the complete id as `Uuid`, for a caller that has to know whether the item exists before it reads the data. |
 
-`$collection` is a `ContentCollection`, `$data` the content decoded with objects (`json_decode($json)`). The refusals are in `Dmstr\Collections\Item`: `ItemNotFoundException`, `AmbiguousItemIdException`, `ItemWriteRefusedException`, whose `violations` name the refused parts of the data, and `ItemReferencedException`, whose `blockers` tell which items refer to the one to delete, in the form the [guard](#protecting-entities-of-the-host) returns. Nothing was written then, and the entity manager stays open; any other exception during the write rolls back and closes it.
+`$collection` is a `ContentCollection`, `$data` the content decoded with objects (`json_decode($json)`). The refusals are in `Dmstr\Collections\Item`: `ItemNotFoundException`, `AmbiguousItemIdException`, `ItemWriteRefusedException`, whose `violations` name the refused parts of the data, `ItemReferencedException`, whose `blockers` tell which items refuse the deletion, in the form the [guard](#protecting-entities-of-the-host) returns, and `ItemDeletionLimitException`, when more than 1000 other items would be deleted or changed. Nothing was written then, and the entity manager stays open.
+
+`create()`, `replace()`, `update()` and `delete()` throw an `ItemWriteConflictException` when the database ended the transaction because of another one (see [Collisions](#collisions)). Nothing was written, and the call may be repeated; the service does not do so. The entity manager stays open, except in the rare case that it happens after all locks are held, while the changes are written, so check `isOpen()` before you repeat the call. The previous exception is that of the database, whose message contains SQL: do not show it to clients. Any other exception during the write rolls back and closes the entity manager.
 
 - **Permissions.** The service does not check whether the caller may write the collection; ask the [voter](#checking-access-in-your-own-code) before. It does check the references in the data for the current caller.
 - **No open transaction and no pending changes.** `replace()`, `update()` and `delete()` lock the item and read it again, and every save locks the targets of the references until its transaction ends (see [Locks](#locks)). So call the methods outside a transaction and flush pending changes first. Unlike `CollectionLifecycle` the service does not refuse otherwise: pending changes of the item are lost, and those of other entities are written along.
-- **Status.** `Item::getStatus()` and `getStatusReason()` depend on the current version of the collection, which is loaded only for the answers of the API. Set it with `Item::setCurrentVersion()` before; without it every item looks `valid`.
+- **Other items.** What `delete()` does to the other items is written with a few SQL statements: Doctrine calls no events for them, and `updated_at` is set. Items that are loaded are read again when they were changed, and detached when they were deleted, so flush pending changes of any item first.
+- **Status.** `Item::getStatus()`, `getStatusCause()` and `getStatusReason()` depend on the current version of the collection, which is loaded only for the answers of the API. Set it with `Item::setCurrentVersion()` before; without it only the cause `reference_removed`, which is stored, makes an item `outdated`.
 
 ## References
 
@@ -826,15 +886,45 @@ A reference field stands at the root or below chains of `properties` and `items`
 
 ### `x-on-delete`
 
-The keyword `x-on-delete` on a reference field says what happens when somebody deletes the target. The only value is `restrict`: the target is not deleted while an item refers to it. A field without the keyword behaves the same, so it only makes the rule visible in the schema:
+The keyword `x-on-delete` on a reference field says what happens to the item when somebody deletes the target:
 
 ```json
-{"type": "string", "format": "iri-reference", "x-resource": "Widget", "x-on-delete": "restrict"}
+{"type": "string", "format": "iri-reference", "x-resource": "Widget", "x-on-delete": "nullify"}
 ```
 
+| Value | When the target is deleted |
+|---|---|
+| `restrict` | The deletion is refused. A field without the keyword behaves the same. |
+| `nullify` | The reference is removed from the data. A single field loses its key, it is not set to `null`. An array loses every element that refers to the target, duplicates included; an emptied array stays as `[]`. The item may become `outdated` by that (see [Status of an item](#status-of-an-item)). |
+| `cascade` | The item is deleted as well. |
+
+The rules apply when an item is deleted, over REST or with `ItemWriter`, and to an entity whose host calls the [guard](#protecting-entities-of-the-host) with `apply()`.
+
+**They act like a foreign key, whatever the caller may read or write.** Who may delete an item also deletes and changes the items that refer to it with `cascade` and `nullify`, in collections the caller cannot write and in collections hidden from the caller. The answer 204 does not tell of it. Whoever writes the schema of a collection decides this for its items.
+
+Which rule applies:
+
+- **The schema version the referring item follows decides**, not the newest one. A new version with another rule concerns an item only once it has been lifted to that version by a change.
+- **Several fields.** The rule belongs to the field. When an item refers to what is deleted by several fields, `cascade` wins: the item is deleted, and its other rules do not matter. An item that survives refuses the deletion as soon as one of these fields has `restrict`, also when another has `nullify`.
+- **A published version with a missing or unknown value** behaves like `restrict`.
+
+Chains:
+
+- An item that is deleted by `cascade` is itself a target: the items that refer to it are treated by their rules in turn, over any number of levels.
+- All of it happens or nothing. One `restrict` anywhere in the chain refuses the whole deletion.
+- A `restrict` counts only when its item would survive. On an item that is deleted with the rest, or that refers only to itself, it refuses nothing.
+- Cycles end: items that refer to each other with `cascade` are all deleted.
+- Only items are deleted along. An entity of the host is only ever the start of a chain, never a part further down, because the bundle does not delete entities.
+- At most 1000 other items are deleted or changed by one deletion (see [Deleting an item](#deleting-an-item)).
+
+No other item is written. Doctrine calls no events for the items that are deleted or changed along, and no audit log has an entry for them.
+
+What a schema may contain:
+
 - Any other value, and the keyword anywhere but on a reference field (at an object, at the array around the reference fields, next to `$ref`, in `$defs`), is refused with the JSON pointer of the keyword, when a draft is saved and when it is published. A property that is called `x-on-delete` is fine, and so is the text inside values such as `default`.
-- This also concerns a draft that is created as a copy of a published version with another value, and a draft with another value that was saved before 0.6.0. Send a corrected schema.
-- A version that is published already is not checked again. Whatever its `x-on-delete` says, it behaves like `restrict`, and its reference fields, their index entries and its paths in the OpenAPI document stay.
+- This also concerns a draft that is created as a copy of a published version with an unknown value, and a draft with one that was saved before 0.6.0. Send a corrected schema.
+- A version that is published already is not checked again. Its reference fields, their index entries and its paths in the OpenAPI document stay, whatever its `x-on-delete` says.
+- **Versions published with 0.2.0 to 0.5.0** may contain `nullify` or `cascade`, because the keyword was unknown and allowed then. They had no effect before 0.6.0 and behaved like `restrict` in 0.6.0; since 0.7.0 they are carried out. The [changelog](./CHANGELOG.md) has a query that finds them.
 
 ### Checks when an item is saved
 
@@ -852,23 +942,25 @@ A refused value is 422 in the form described under [Errors](#errors), with `prop
 
 When all values are accepted, the save locks their targets before it writes (see [Locks](#locks)). A target that has been deleted since it was checked is refused with the same message at the same path.
 
-A change is validated against the newest published version as well, never against the item's own version: valid data lifts the item to that version, invalid data is refused and the item keeps its version, data and index entries. A change whose data (compared without key order) and version are the stored ones does not rewrite the item row, so `updated_at` stays.
+A change is validated against the newest published version as well, never against the item's own version: valid data lifts the item to that version, invalid data is refused and the item keeps its version, data and index entries. A change whose data (compared without key order) and version are the stored ones does not rewrite the item row, so `updated_at` stays, unless it clears the stored cause or reason of an outdated item.
 
 Every save checks all references of the item again for the current caller, not only the changed ones. A change therefore refuses an unchanged reference once its target has been deleted or the caller can no longer read it, for example because the target's collection now names a read permission the caller lacks.
 
 ### Reference index
 
-Each save writes the references of the item into `collections_item_reference`, in the same transaction as the item: one entry per field path and IRI (the same target twice in one array field gives one entry). `field_path` is the schema location with `*` for array elements (`/owner`, `/related/*`, `/contacts/*/person`), `target_type` the short name (`Item` for items), `target_identifier` the single identifier as text (a UUID in lowercase RFC 4122 form, an integer in decimal), `target_collection_id` the collection of a target item and null for entities. Entries no longer present are deleted, new ones inserted, unchanged ones are left untouched. The entries disappear with their item, also when the item is deleted with SQL.
+Each save writes the references of the item into `collections_item_reference`, in the same transaction as the item: one entry per field path and IRI (the same target twice in one array field gives one entry). `field_path` is the schema location with `*` for array elements (`/owner`, `/related/*`, `/contacts/*/person`), `target_type` the short name (`Item` for items), `target_identifier` the single identifier as text (a UUID in lowercase RFC 4122 form, an integer in decimal), `target_collection_id` the collection of a target item and null for entities. Entries no longer present are deleted, new ones inserted, unchanged ones are left untouched. When a deletion removes references from the data (`nullify`), it deletes their entries as well. The entries disappear with their item, also when the item is deleted with SQL.
 
 ### Protecting entities of the host
 
-Items can refer to entities of the host application, and only the host deletes those. The service `Dmstr\Collections\Reference\CollectionReferenceGuard` tells it whether items refer to an entity. Inject it by its class name and ask inside the transaction that deletes the entity, here in the processor of a `Delete` operation:
+Items can refer to entities of the host application, and only the host deletes those. With the service `Dmstr\Collections\Reference\CollectionReferenceGuard` it applies the rules of [`x-on-delete`](#x-on-delete) to the items that refer to an entity. Inject it by its class name and call `apply()` inside the transaction that deletes the entity, here in the processor of a `Delete` operation:
 
 ```php
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
 use Dmstr\Collections\Reference\CollectionReferenceGuard;
+use Dmstr\Collections\Reference\ReferenceConflictException;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 // #[ApiResource(operations: [new Get(), new Delete(processor: WidgetDeleteProcessor::class)])] class Widget
 final class WidgetDeleteProcessor implements ProcessorInterface
@@ -884,8 +976,8 @@ final class WidgetDeleteProcessor implements ProcessorInterface
         $connection = $this->entityManager->getConnection();
         $connection->beginTransaction();
         try {
-            $blockers = $this->guard->check($data);
-            if (!$blockers->isBlocked()) {
+            $result = $this->guard->apply($data);
+            if (!$result->isRefused()) {
                 $this->entityManager->remove($data);
                 $this->entityManager->flush();
                 $connection->commit();
@@ -893,6 +985,10 @@ final class WidgetDeleteProcessor implements ProcessorInterface
                 return null;
             }
             $connection->rollBack();
+        } catch (ReferenceConflictException) {
+            $connection->rollBack();
+
+            throw new ConflictHttpException('Try again.');
         } catch (\Throwable $e) {
             $this->entityManager->close();
             if ($connection->isTransactionActive()) {
@@ -902,39 +998,50 @@ final class WidgetDeleteProcessor implements ProcessorInterface
             throw $e;
         }
 
-        throw $blockers->toHttpException();
+        throw $result->toHttpException();
     }
 }
 ```
 
-`check()` locks the row of the entity until the transaction ends and returns a `ReferenceBlockers`:
+`apply()` locks the row of the entity until the transaction ends, removes the references, deletes the items with `cascade` and everything that follows from it, and returns a `DeletionResult`:
 
-- `isBlocked()` tells whether at least one item refers to the entity;
-- `$blockers` lists the items the current caller may read, at most 20, each with `item`, `collection` and `fields`;
-- `$totalBlockers` is the number of all of them;
-- `toHttpException()` returns the exception for the 409 described under [Deleting an item](#deleting-an-item). It throws a `\LogicException` when nothing is blocked.
+- `isRefused()` tells whether the entity must not be deleted. Then nothing was changed, and both numbers are 0.
+- `$blockers` is a `ReferenceBlockers` with the items that refuse the deletion.
+- `$limitExceeded` is true when more than 1000 items (`DeletionResult::MAX_ITEMS`) would have been deleted or changed; there are no blockers then. The entity does not count.
+- `$deletedItems` and `$changedItems` are the numbers of items that were deleted and that lost a reference.
+- `toHttpException()` returns the exception for one of the two 409 answers described under [Deleting an item](#deleting-an-item). It throws a `\LogicException` when nothing is refused.
 
-Roll back before you throw it, as above: Doctrine's `wrapInTransaction()` closes the entity manager on every exception.
+A `ReferenceBlockers` has the list `$blockers` of the items the current caller may read, at most 20, each with `item`, `collection` and `fields`, the number `$totalBlockers` of all of them, `isBlocked()`, and a `toHttpException()` of its own. Without a login, on the command line or in a worker, the list is normally empty, and the total is complete all the same.
 
-The guard only answers. It never deletes the entity and never changes an item; when the entity is blocked, it is up to the host not to delete it. Without a login, on the command line or in a worker, the list is normally empty, and the total is complete all the same.
+What the host takes care of:
 
-Something no item can refer to is not blocked: an object that is no API resource or no Doctrine entity, or an entity with a composite key. Wrong use is a `\LogicException`:
+- **It deletes the entity.** The guard never does. Whoever commits after `apply()` without deleting the entity keeps it, but the references are removed and the items deleted all the same.
+- **It rolls back before it throws**, as above. Doctrine's `wrapInTransaction()` closes the entity manager on every exception.
+- **Conflicts.** `apply()` throws a `ReferenceConflictException` when the database ended the transaction because it and another one waited for each other. The host has to roll back its transaction completely, also what it did before the call; then nothing is changed. Whether it tries again is up to the host. The previous exception is that of the database, whose message contains SQL. An exception of the host's own statements, before or after the call, is not translated.
+- **Loaded items.** The items are written past the entity manager, without Doctrine events; loaded ones are read again, deleted ones detached. So flush pending changes of items before the call, or they are lost or fail. When the transaction is rolled back after something was changed, call `clear()` on the entity manager before using it again, because loaded items show what is no longer stored.
+- **Traces.** Neither the bundle nor an audit log of the host records which items were deleted or changed. The two numbers are all there is, so log them when it matters.
+
+`check()` only asks: it takes the same lock, changes nothing and returns the `ReferenceBlockers`. It is strict: every item that refers to the entity blocks, whatever its `x-on-delete` says, and `fields` names all its fields that do. Use it where an entity must not be deleted while anything refers to it. It does not translate a conflict; the exception of the database passes through.
+
+Something no item can refer to is never refused: an object that is no API resource or no Doctrine entity, or an entity with a composite key. Wrong use is a `\LogicException`, in both methods:
 
 - no transaction is open on the database connection of the bundle, whatever the object;
-- the entity is an `Item`, a `ContentCollection` or a `SchemaVersion`: they are deleted with `ItemWriter` and `CollectionLifecycle`, which check for themselves;
+- the entity is an `Item`, a `ContentCollection` or a `SchemaVersion`: they are deleted with `ItemWriter` and `CollectionLifecycle`, which take care of references themselves;
 - the entity is stored on another database connection than the items, where the lock could not protect it;
 - the entity has no identifier, because it is not stored yet or was removed and flushed before the call. Ask before you delete.
 
 ### Locks
 
-Saving a reference and deleting its target exclude each other. Whoever comes second waits for the first: a deletion then finds the new reference and is refused (409), a save finds the target gone and is refused (422). For this, every save locks the rows of all targets of the item, the unchanged ones included, until its transaction ends, also the rows of entities of the host.
+Saving a reference and deleting its target exclude each other. Whoever comes second waits for the first: a deletion then finds the new reference and treats it by its rule, a save finds the target gone and is refused (422). For this, every save locks the rows of all targets of the item, the unchanged ones included, until its transaction ends, also the rows of entities of the host. A deletion locks the row of what is deleted and those of all items it deletes or changes along, and reads them again after it has waited, so a change that was saved meanwhile is not lost.
 
 - **What the host notices.** On a row that an item being saved refers to, `DELETE`, `SELECT … FOR UPDATE` and an `UPDATE` that changes a column of a unique index wait until the save has ended, and a save waits for them. Ordinary updates of the row do not wait, and neither do reads or other saves that refer to the same row. Two items that refer to each other can be saved at the same time.
+- **Duration.** A deletion holds its locks until up to 1000 items are written, and every item that loses a reference is checked against its schema meanwhile, some of them twice. With large schemas and many items this can take many seconds, during which changes of these items wait. A long chain is slow as well, because every level is searched and locked on its own.
+- **Deadlocks.** A save and a deletion, or two deletions, can wait for each other. PostgreSQL ends one of them; the bundle reports it as described under [Collisions](#collisions) and in the guard as `ReferenceConflictException`.
 - **Isolation level.** The protection holds under `READ COMMITTED`, the default of PostgreSQL. Under a stricter level the check may not see a reference that was saved while it waited.
 - **One database connection.** An entity that Doctrine manages on another connection than the items can be referenced, but is not locked and cannot be protected.
 - **Database privilege.** The database user of the application needs the privilege `UPDATE` on the tables of the entities that items refer to, because PostgreSQL asks for it when a row is locked. Without it, saving such an item fails.
 - **Views.** An entity that is mapped to a view with `GROUP BY` or another aggregation cannot be locked, so an item that refers to it cannot be saved.
-- **Several entities in one transaction.** A host that asks the guard for more than one entity in a transaction does so in a fixed order, best by table name and identifier, as saving does. Otherwise two transactions can wait for each other, and PostgreSQL ends one of them with an error; the bundle does not try again.
+- **Several entities in one transaction.** A host that asks the guard for more than one entity in a transaction does so in a fixed order, best by table name and identifier, as saving does. Otherwise two transactions can wait for each other more often, and PostgreSQL ends one of them; the bundle does not try again.
 
 ## Errors
 
@@ -943,7 +1050,7 @@ Saving a reference and deleting its target exclude each other. Whoever comes sec
 | 400 | the body is empty, not valid JSON, nested too deep or not a JSON object; for an item also when it does not have exactly the key `data` whose value is an object. For the list of items: a filter or `order` cannot be applied (see [Filtering and sorting the list](#filtering-and-sorting-the-list)); `detail` names the parameter and the reason, never the value. The same for a value of `refersTo` that cannot be a reference, and for `/api/collection-items` without it |
 | 401 / 403 | not logged in / logged in without the permission of the operation; decided before 404, whether the collection exists or not. Creating, replacing and deleting an item is also 403 without the write permission the collection names, for a caller who may see the collection |
 | 404 | unknown slug, or a collection or draft the caller may not see; on the item paths also a collection whose read permission the caller lacks; unknown or foreign item id, or a text that is no id; unknown version number when reading; a `{version}` that is not written as a positive integer up to 2147483647 (`01`, `1abc`) |
-| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id; other items refer to the item to delete (with `blockers` and `totalBlockers`, see [Deleting an item](#deleting-an-item)) |
+| 409 | the slug is taken; the collection to delete has a published version or items; there is a draft already; the version is published; the draft token is outdated or the number has no draft; the schema to publish equals the current version; a new version was published while the current one was being copied; several items of the collection start with the short id; items refuse the deletion of an item (with `blockers` and `totalBlockers`), or it would delete or change more than 1000 others (with `limit`), see [Deleting an item](#deleting-an-item); saving or deleting an item collided with a simultaneous request, nothing was changed, and it can be repeated (see [Collisions](#collisions)) |
 | 413 | the body is larger than 64 KiB (items) or 256 KiB (collections and schema versions) |
 | 415 | the content type is missing or not accepted (collections and schema versions, see [Collections and schemas API](#collections-and-schemas-api), and `PUT` of an item; not checked when an item is created) |
 | 422 | collections and schema versions: a value is missing or not valid, a permission is not registered, a key is unknown, the draft token is missing or not a string, or the schema breaks the [schema rules](#schema-rules); items: the collection has no published schema version, its schema cannot be applied, `data` does not match the schema, or a reference is refused (see [References](#references)) |
@@ -991,7 +1098,7 @@ When `data` does not match, the answer is an API Platform validation error with 
 }
 ```
 
-The messages describe the data only; error answers never name classes, queries or files. The other 422 cases of items (no published version, schema not applicable) are plain errors without `violations`.
+The messages describe the data only; error answers never name classes, queries or files. The other 422 cases of items (no published version, schema not applicable) are plain errors without `violations`. The 409 answers and how to tell them apart are described under [Deleting an item](#deleting-an-item).
 
 ## OpenAPI document
 
@@ -1038,7 +1145,7 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - Validation uses standard JSON Schema only: the extensions of `opis/json-schema` (filters, mappers, templates, globals, slots, pragmas, `$data`, defaults that write into the data) are switched off, and nothing is loaded from outside.
 - A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
 - A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
-- Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. Reading an item and sending its data back unchanged with `PUT` can therefore be refused: 422 where the schema demands an object, 400 when `data` itself is empty. Send `{}` at these places. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way.
+- Empty objects in item data are still stored as before: an empty JSON object comes back as `[]`, because Doctrine decodes JSONB into PHP arrays, where `{}` and `[]` look alike. Reading an item and sending its data back unchanged with `PUT` can therefore be refused: 422 where the schema demands an object, 400 when `data` itself is empty. Send `{}` at these places. `ItemDataValidator::validateItem()`, which validates a stored item against its own schema version, treats an empty array the same way. A reference that a deletion removes does not add to this: what is `{}` in the database stays `{}`, and the status of the item is decided by new violations only.
 - Filters by field and sorting use no index: every such request reads all items of the collection. Only `refersTo` has one.
 - Filters: a number has at most 400 characters and an exponent between -400 and 400, a date with time at most 64 characters and an offset below 16 hours; anything beyond is 400. An item whose date and time PostgreSQL cannot hold counts as one without a value.
 - Sorting: at most 100 fields per request (400).
@@ -1047,17 +1154,20 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - PHP keeps only the later form when a parameter is sent both with and without brackets: `price=5&price[gte]=3` filters by `price[gte]=3` alone. The same holds for a parameter without brackets that is sent twice.
 - A `+` that is not encoded arrives as a space, so `at[after]=2026-01-01T00:00:00+02:00` is 400; write `%2B02:00`.
 - Sorting by a field whose name consists of digits only gets lost in the paging links: API Platform writes `order[5]` as `order[]` into `hydra:next`. Clients that sort by such a field set `page` themselves. `order[]=asc` is read as sorting by the field named `0`.
-- An outdated item can hold an enum value the newest version no longer lists. Filtering by that value is 400, and there is no filter by `status` or `schemaVersion`.
-- Deleting an item is final: there is no trash, and the audit log does not record items.
+- An outdated item can hold an enum value the newest version no longer lists. Filtering by that value is 400, and there is no filter by `status`, `statusCause` or `schemaVersion`.
+- Deleting an item is final: there is no trash, and the audit log does not record items. This includes the items that are deleted along with `cascade` and the references removed with `nullify`: no audit log and no event tells of them.
+- One deletion deletes or changes at most 1000 other items (409). There is no background job for larger ones; delete or change some of the referring items first.
+- Up to 1000 items are checked against their schemas while a deletion holds its locks, and a chain costs several queries per level. Changes of these items wait that long.
+- An item whose data had violations before a deletion removed a reference from it can wrongly become `outdated` or wrongly stay as it is, because violations are compared by their path and only 20 of them are looked at (see [Status of an item](#status-of-an-item)).
 - Changes of an item have no draft token or other protection against overwriting: the last writer wins.
 - Who holds `collections:item_write` without `collections:item_read` can replace or delete items by a short id without ever having seen them. A 409 tells such a caller that several items start with the digits.
 - `hydra:operation` in the answer of a single item lists `PUT` and `DELETE` also for callers who hold `collections:item_write` but lack the write permission of the collection, because the utils-bundle checks only the permission of the operation. The call itself is 403. The same holds for `POST` in the list. The OpenAPI document shows the concrete operations correctly.
 - References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical.
-- The protection of targets covers `DELETE` over REST, `ItemWriter::delete()` and entities whose host asks the guard. Every other way passes it by: SQL, DQL, cascades of the database or of Doctrine, and a host that deletes an entity without asking. Nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data.
+- The protection of targets and the rules of `x-on-delete` cover `DELETE` over REST, `ItemWriter::delete()` and entities whose host asks the guard. Every other way passes it by: SQL, DQL, cascades of the database or of Doctrine, and a host that deletes an entity without asking. Nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data.
 - References whose target was deleted with 0.2.0 to 0.5.0 stay as they are. `refersTo` finds the items when the IRI of the target is known.
 - An entity the host only marks as deleted (soft delete) still exists for the bundle, because its row stays: whether it can be referenced depends only on whether API Platform still finds it.
 - The guard looks for the current short names of the resource. When the host renames one, it does not find the references that were saved under the old name.
-- A caller who may delete an item learns from the 409 how many items refer to it, also when they are in collections hidden from the caller, who can then neither find nor change them.
+- A caller who may delete an item learns from the 409 how many items refuse it, also when they are in collections hidden from the caller, who can then neither find nor change them. The 409 with `limit` tells that there are more than 1000 others, and the number of deleted or changed items is told to nobody over REST.
 - The entrypoint of the API (`/api`) names `/api/collection-items` as the list of the resource `Item`, because it is the only one without a variable. A client that follows this link without `refersTo` gets 400.
 - Slugs of hidden collections can still be seen in two places: stored item data keeps the IRIs of its references, which contain the slug, and the `x-collection` of a reference field in a readable schema names its target collection. Neither is hidden or removed; do not put anything confidential into a slug.
 - When two slugs give the same name in the OpenAPI document, the suffix of the later one can hint at a hidden collection with the other slug.

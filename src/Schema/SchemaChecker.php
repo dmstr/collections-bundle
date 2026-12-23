@@ -10,6 +10,7 @@ use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Publish\PublishableSchemaRules;
 use Dmstr\Collections\Publish\PublishRefusedException;
+use Dmstr\Collections\Reference\DeleteRule;
 use Dmstr\Collections\Reference\ReferenceField;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use Opis\JsonSchema\Exceptions\InvalidKeywordException;
@@ -32,9 +33,10 @@ use Opis\JsonSchema\ValidationContext;
  *  3. no reference field names a collection or a schema version as its
  *     resource: references are not checked for permissions, so the answer
  *     would tell whether an unpublished collection or a draft exists;
- *  4. `x-on-delete` stands on a reference field only and is `restrict`.
- *     Checked here and not in the rules, which also run over published
- *     versions: one with another value must keep its reference fields;
+ *  4. `x-on-delete` stands on a reference field only and names a
+ *     {@see DeleteRule}. Checked here and not in the rules, which also run
+ *     over published versions: one with another value must keep its
+ *     reference fields;
  *  5. `$schema` stands at the root only and names draft 2020-12. opis takes
  *     any other value without complaint, and switches the dialect for some;
  *  6. every `$ref` points to a place where a schema stands. A reference to,
@@ -54,12 +56,6 @@ use Opis\JsonSchema\ValidationContext;
  */
 final class SchemaChecker
 {
-    /** Says on a reference field what the deletion of its target does. */
-    private const string ON_DELETE = 'x-on-delete';
-
-    /** The target cannot be deleted as long as an item refers to it; the only value so far. */
-    private const string ON_DELETE_RESTRICT = 'restrict';
-
     /** Longest list of names handed to opis, see {@see self::checkNameLists()}. */
     private const int NAME_LIST_LENGTH = 32;
 
@@ -184,18 +180,20 @@ final class SchemaChecker
         }
 
         foreach ($positions->schemas() as $position => $schema) {
-            if (!property_exists($schema, self::ON_DELETE)) {
+            if (!property_exists($schema, DeleteRule::KEYWORD)) {
                 continue;
             }
             if (!$referenceFields->offsetExists($schema)) {
-                $pointer = $positions->pointer($position, self::ON_DELETE);
+                $pointer = $positions->pointer($position, DeleteRule::KEYWORD);
 
-                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" is not allowed: it may stand on a reference field only.', self::ON_DELETE, $pointer), $pointer);
+                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" is not allowed: it may stand on a reference field only.', DeleteRule::KEYWORD, $pointer), $pointer);
             }
-            if (self::ON_DELETE_RESTRICT !== $schema->{self::ON_DELETE}) {
-                $pointer = $positions->pointer($position, self::ON_DELETE);
+            // Not DeleteRule::fromKeyword(), which reads an unknown value of a published version as "restrict".
+            $value = $schema->{DeleteRule::KEYWORD};
+            if (!\is_string($value) || null === DeleteRule::tryFrom($value)) {
+                $pointer = $positions->pointer($position, DeleteRule::KEYWORD);
 
-                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" must be "%s"; other values are not supported.', self::ON_DELETE, $pointer, self::ON_DELETE_RESTRICT), $pointer);
+                throw new InvalidSchemaException(\sprintf('The "%s" at "%s" must be "restrict", "nullify" or "cascade".', DeleteRule::KEYWORD, $pointer), $pointer);
             }
         }
     }

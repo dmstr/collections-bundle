@@ -9,7 +9,7 @@ namespace Dmstr\Collections\Reference;
 /**
  * An item that refers to something and so keeps it from being deleted:
  * its IRI, the slug of its collection and the paths of the fields that hold
- * the reference, as the reference index names them (`/owner`, `/related/*`).
+ * the blocking reference, as the reference index names them (`/owner`, `/related/*`).
  */
 final readonly class ReferenceBlocker
 {

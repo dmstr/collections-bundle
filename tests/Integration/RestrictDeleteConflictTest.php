@@ -226,10 +226,10 @@ final class RestrictDeleteConflictTest extends WebTestCase
         self::assertResponseStatusCodeSame(404);
     }
 
-    /** A version published past the services keeps its keyword, which means the default. */
+    /** A version published past the services keeps its keyword, and a value that names no rule restricts. */
     public function testUnknownDeleteRuleOfAPublishedVersionRestricts(): void
     {
-        $owner = ['type' => 'string', 'format' => 'iri-reference', 'x-collection' => 'people', 'x-on-delete' => 'nullify'];
+        $owner = ['type' => 'string', 'format' => 'iri-reference', 'x-collection' => 'people', 'x-on-delete' => 'detach'];
         ReferenceFixtures::collection($this->entityManager(), 'notes', ['type' => 'object', 'properties' => ['owner' => $owner]]);
         $note = $this->create('notes', ['owner' => $this->person]);
         $before = $this->rows();

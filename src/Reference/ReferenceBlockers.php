@@ -9,7 +9,8 @@ namespace Dmstr\Collections\Reference;
 use Dmstr\Collections\ApiResource\DeletionBlockedException;
 
 /**
- * What keeps something from being deleted: the items that refer to it.
+ * What keeps something from being deleted: the items that refer to it, or to
+ * an item that would be deleted with it.
  *
  * - $blockers: those the caller may read, by id, at most {@see self::MAX_LISTED};
  * - $totalBlockers: the number of all of them, also those the caller may

@@ -6,6 +6,55 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
+The schema of an item says what happens to it when something it refers to is deleted: the deletion is refused, the reference is removed, or the item is deleted as well. What a host has to do:
+
+- Before the update, look for published schema versions that use `nullify` or `cascade`, because deleting then changes or deletes other items (see "Finding schema versions with `nullify` or `cascade`").
+- Run the new migration before the new code serves requests.
+- Tell clients about the field `statusCause`, the wider meaning of `outdated` and the new 409 answers of `POST`, `PUT` and `DELETE` of an item (see "Changed").
+- Where the host deletes entities, replace `CollectionReferenceGuard::check()` by `apply()` if the rules of the schemas are to apply. A host that changes nothing stays protected: `check()` still refuses at every reference, whatever its rule.
+- Get `ItemWriter` and `CollectionReferenceGuard` from the container if the host creates them itself.
+
+### Finding schema versions with `nullify` or `cascade`
+
+Versions 0.2.0 to 0.5.0 allowed any value of `x-on-delete`, and such a version may be published. This query changes nothing and runs on PostgreSQL 16 and 17:
+
+```sql
+SELECT c.slug, v.version, (SELECT COUNT(*) FROM collections_item i WHERE i.schema_version_id = v.id) AS items
+FROM collections_schema_version v
+JOIN collections_collection c ON c.id = v.collection_id
+WHERE v.status = 'published'
+  AND CAST(v.schema AS text) ~ '"x-on-delete"\s*:\s*"(nullify|cascade)"'
+ORDER BY c.slug, v.version;
+```
+
+`items` is the number of items that follow the version; the rule applies to them only. The query compares text, so it may show too much, for example a version with the keyword in a `default` or on a field that is no reference field. It misses no version that was saved through the bundle; only a schema written with SQL could hide the words behind JSON escapes. To keep the old behaviour for a collection it shows, publish a version with `restrict` before the update and send the data of its items again with `PUT`, which lifts them to that version.
+
+### Added
+
+- The values `nullify` and `cascade` of the keyword `x-on-delete`. `nullify` removes the reference from the data: a single field loses its key, an array every element that refers to the target, and stays as `[]` when it is empty. `cascade` deletes the referring item, and the items that refer to that one are treated by their rules in turn. The schema version the referring item follows decides, not the newest one. All of it happens or nothing, and it acts like a foreign key, whatever the caller may read or write.
+- `CollectionReferenceGuard::apply()`, which does the same for an entity of the host, inside the host's transaction. It returns a `DeletionResult` with the blockers, whether the limit was exceeded, the numbers of deleted and changed items, and `toHttpException()`. It throws a `ReferenceConflictException` when the database ended the transaction because of another one; the host then rolls back and decides whether to try again.
+- The field `statusCause` in every answer with items: `newer_schema_version`, `reference_removed`, or null for a valid item. `Item::getStatusCause()` returns it as `ItemStatusCause`.
+- A limit of 1000 other items that one deletion deletes or changes. Beyond it the answer is 409 with the field `limit` (in JSON-LD with the `@type` `DeletionLimitExceeded`), and nothing changes. `ItemWriter::delete()` throws an `ItemDeletionLimitException`.
+- `ItemWriteConflictException`, thrown by `ItemWriter` when the database ended the transaction because of another one. Nothing was written, and the call may be repeated.
+- The migration `Version20261223100000`: `collections_item` gets the nullable column `status_cause`. Migrating down drops it with its values: an item on the current schema version that no longer matches it, because a deletion removed a reference, then looks `valid` again.
+
+### Changed
+
+- **BREAKING** `nullify` and `cascade` in schema versions published with 0.2.0 to 0.5.0 are carried out from now on. They behaved like `restrict` in 0.6.0 and had no effect before. Deleting an item can therefore delete or change other items, in collections the caller may neither read nor write as well, for which no Doctrine event is called and no audit entry is written.
+- **BREAKING** `outdated` has a second meaning. So far it said that a newer schema version is published; now an item is also outdated, on the current version as well, when a deletion removed a reference and the data no longer matches the item's own schema version. `statusCause` tells the two apart, and `statusReason` names the fields. The next accepted change makes the item valid again.
+- **BREAKING** The envelope of an item has the additional field `statusCause`, which concerns clients that refuse unknown fields.
+- **BREAKING** The constructors of `ItemWriter` and `CollectionReferenceGuard` have changed. Get the services from the container instead of creating them.
+- **BREAKING** `ItemWriter` throws an `ItemWriteConflictException` where a `Doctrine\DBAL\Exception\DeadlockException` came through until now, which is its previous exception. The entity manager stays open, unless it happened while the changes were being written. `ItemWriter::delete()` can also throw the new `ItemDeletionLimitException`.
+- The 409 with `blockers` names the items that refuse the deletion: those whose rule is `restrict` and that would survive. They may refer to an item that would be deleted along instead of the one in the request, `totalBlockers` counts those of the whole chain, and `fields` names only the fields with a blocking reference. For schemas without `nullify` and `cascade` nothing changes.
+- A draft with `nullify` or `cascade` on a reference field is accepted, when it is saved and when it is published. Other values are still refused.
+- Every accepted change of an item clears a stored `status_reason`, not only one that lifts it to a newer version.
+
+### Fixed
+
+- A deadlock between simultaneous requests that save or delete items is answered with 409 and a text that says that nothing was changed and the request can be repeated. Until now it was a 500 whose `detail` contained SQL.
+
 ## [0.6.0] - 2026-12-23
 
 What items refer to is protected from being deleted, and the items that refer to something can be found. What a host has to do:
@@ -171,7 +220,8 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.6.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.7.0...HEAD
+[0.7.0]: https://github.com/dmstr/collections-bundle/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/dmstr/collections-bundle/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/dmstr/collections-bundle/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/dmstr/collections-bundle/compare/0.3.0...0.4.0

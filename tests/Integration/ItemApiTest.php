@@ -84,6 +84,7 @@ final class ItemApiTest extends WebTestCase
             'data' => ['title' => 'Chair', 'price' => 12.5],
             'schemaVersion' => 1,
             'status' => 'valid',
+            'statusCause' => null,
             'statusReason' => null,
         ];
         ksort($expected);

@@ -29,7 +29,9 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
  * `propertyPath` the path inside the data (`data/title`, see
  * {@see \Dmstr\Collections\Validation\ItemDataViolation}); a refused
  * reference is a violation of the same form, at the path of the value
- * (`data/related/2`, see {@see ItemRefusal}). Messages never name classes, queries or files.
+ * (`data/related/2`, see {@see ItemRefusal}). When another change at the same time got
+ * in the way, the answer is 409, and the request can be repeated. Messages
+ * never name classes, queries or files.
  *
  * @implements ProcessorInterface<mixed, Item>
  */

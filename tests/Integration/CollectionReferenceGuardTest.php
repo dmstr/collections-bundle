@@ -13,6 +13,8 @@ use Dmstr\Collections\Entity\SchemaVersion;
 use Dmstr\Collections\Item\ItemWriter;
 use Dmstr\Collections\Reference\BlockerFinder;
 use Dmstr\Collections\Reference\CollectionReferenceGuard;
+use Dmstr\Collections\Reference\DeletionExecutor;
+use Dmstr\Collections\Reference\DeletionPlanner;
 use Dmstr\Collections\Reference\EntityIdentifier;
 use Dmstr\Collections\Reference\ReferenceCheck;
 use Dmstr\Collections\Reference\ReferenceResolver;
@@ -205,12 +207,13 @@ final class CollectionReferenceGuardTest extends KernelTestCase
         $other = new EntityManager(DriverManager::getConnection($default->getConnection()->getParams()), $default->getConfiguration());
         $registry = self::createStub(ManagerRegistry::class);
         $registry->method('getManagerForClass')->willReturnCallback(static fn (string $class): EntityManagerInterface => Widget::class === $class ? $other : $default);
-        $guard = new CollectionReferenceGuard($registry, $this->service(ReferenceResolver::class), $this->service(BlockerFinder::class));
+        $guard = new CollectionReferenceGuard($registry, $this->service(ReferenceResolver::class), $this->service(BlockerFinder::class), $this->service(DeletionPlanner::class), $this->service(DeletionExecutor::class));
         $target = static fn (string $class, mixed $id): ReferenceTarget => new ReferenceTarget('/x', 'X', new EntityIdentifier($class, $id, (string) $id), null);
 
         $default->getConnection()->beginTransaction();
         try {
             $this->assertMisuse('another database connection', static fn () => $guard->check($widget));
+            $this->assertMisuse('another database connection', static fn () => $guard->apply($widget));
             $violations = (new TargetLocks($registry))->lock($default, new ReferenceCheck([], [], [
                 'data/widget' => $target(Widget::class, 999999),
                 'data/gadget' => $target(Gadget::class, Uuid::v7()),

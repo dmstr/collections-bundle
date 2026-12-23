@@ -129,7 +129,7 @@ final class PublishInvalidatesOpenApiTest extends WebTestCase
         foreach (['/api/collections/{slug}', '/api/collections/products'] as $collection) {
             foreach ([
                 ['get', '/items/{id}', [200, 403, 404, 409]],
-                ['post', '/items', [201, 400, 403, 413, 422]],
+                ['post', '/items', [201, 400, 403, 409, 413, 422]],
                 ['put', '/items/{id}', [200, 400, 403, 404, 409, 413, 415, 422]],
                 ['delete', '/items/{id}', [204, 403, 404, 409]],
             ] as [$method, $path, $expected]) {

@@ -9,11 +9,14 @@ namespace Dmstr\Collections\Tests\Kernel;
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
 use Dmstr\Collections\Reference\CollectionReferenceGuard;
+use Dmstr\Collections\Reference\ReferenceConflictException;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 /**
- * How a host deletes one of its entities: it asks the guard inside its
- * transaction and answers with the 409 of the bundle.
+ * How a host deletes one of its entities: it lets the guard treat the items
+ * that refer to it inside its transaction, and answers with the 409 of the
+ * bundle. Of a conflict it makes a 409 of its own.
  *
  * @implements ProcessorInterface<object, null>
  */
@@ -30,8 +33,8 @@ final class GuardedDeleteProcessor implements ProcessorInterface
         $connection = $this->entityManager->getConnection();
         $connection->beginTransaction();
         try {
-            $blockers = $this->guard->check($data);
-            if (!$blockers->isBlocked()) {
+            $result = $this->guard->apply($data);
+            if (!$result->isRefused()) {
                 $this->entityManager->remove($data);
                 $this->entityManager->flush();
                 $connection->commit();
@@ -39,6 +42,10 @@ final class GuardedDeleteProcessor implements ProcessorInterface
                 return null;
             }
             $connection->rollBack();
+        } catch (ReferenceConflictException) {
+            $connection->rollBack();
+
+            throw new ConflictHttpException('Try again.');
         } catch (\Throwable $e) {
             $this->entityManager->close();
             $connection->rollBack();
@@ -46,6 +53,6 @@ final class GuardedDeleteProcessor implements ProcessorInterface
             throw $e;
         }
 
-        throw $blockers->toHttpException();
+        throw $result->toHttpException();
     }
 }

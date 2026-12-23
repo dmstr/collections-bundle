@@ -7,7 +7,9 @@ declare(strict_types=1);
 namespace Dmstr\Collections\Tests\Unit\State;
 
 use ApiPlatform\Validator\Exception\ValidationException;
+use Dmstr\Collections\ApiResource\DeletionLimitExceededException;
 use Dmstr\Collections\Item\AmbiguousItemIdException;
+use Dmstr\Collections\Item\ItemDeletionLimitException;
 use Dmstr\Collections\Item\ItemNotFoundException;
 use Dmstr\Collections\Item\ItemWriteRefusedException;
 use Dmstr\Collections\State\ItemRefusal;
@@ -62,6 +64,12 @@ final class ItemRefusalTest extends TestCase
 
         $this->expectExceptionObject(new ConflictHttpException($refusal->getMessage()));
         ItemRefusal::translate(static fn () => throw $refusal);
+    }
+
+    public function testTooLargeDeletionIsAConflictWithTheLimit(): void
+    {
+        $this->expectExceptionObject(new DeletionLimitExceededException());
+        ItemRefusal::translate(static fn () => throw new ItemDeletionLimitException());
     }
 
     public function testOtherExceptionPasses(): void

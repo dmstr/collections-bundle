@@ -33,8 +33,8 @@ final class OutdatedItemWriteTest extends WebTestCase
 
     private const string ITEMS = '/api/collections/products/items';
     private const string BOTH = CollectionsPermissions::ITEM_READ.','.CollectionsPermissions::ITEM_WRITE;
-    private const array OUTDATED = ['outdated', 'A newer schema version is published.'];
-    private const array VALID = ['valid', null];
+    private const array OUTDATED = ['outdated', 'A newer schema version is published.', 'newer_schema_version'];
+    private const array VALID = ['valid', null, null];
 
     /** @var list<string> IRIs */
     private array $widgets = [];
@@ -85,7 +85,7 @@ final class OutdatedItemWriteTest extends WebTestCase
         $answer = $this->put(substr($id, 0, $length), $data);
 
         self::assertResponseStatusCodeSame(200);
-        self::assertSame([self::ITEMS.'/'.$id, 3, ...self::VALID], [$answer['@id'], $answer['schemaVersion'], $answer['status'], $answer['statusReason']]);
+        self::assertSame([self::ITEMS.'/'.$id, 3, ...self::VALID], [$answer['@id'], $answer['schemaVersion'], $answer['status'], $answer['statusReason'], $answer['statusCause']]);
         self::assertEquals($data, $answer['data']);
         self::assertSame([3, ...self::VALID], $this->state($id));
         self::assertEquals($data, $this->json('GET', self::ITEMS.'/'.$id, self::BOTH)['data']);
@@ -135,7 +135,7 @@ final class OutdatedItemWriteTest extends WebTestCase
         self::assertSame([1, ...self::OUTDATED], $this->state($id));
     }
 
-    /** GET, list, POST and PUT, as JSON-LD and JSON; the key of the reason is never missing. */
+    /** GET, list, POST and PUT, as JSON-LD and JSON; the keys of cause and reason are never missing. */
     public function testEveryAnswerTellsTheStatus(): void
     {
         $body = self::body(['title' => 'Chair']);
@@ -150,9 +150,10 @@ final class OutdatedItemWriteTest extends WebTestCase
             }
 
             return array_map(static function (array $answer): array {
+                self::assertArrayHasKey('statusCause', $answer);
                 self::assertArrayHasKey('statusReason', $answer);
 
-                return [$answer['schemaVersion'], $answer['status'], $answer['statusReason']];
+                return [$answer['schemaVersion'], $answer['status'], $answer['statusReason'], $answer['statusCause']];
             }, $found);
         };
 
@@ -190,13 +191,13 @@ final class OutdatedItemWriteTest extends WebTestCase
 
             self::assertSame($expected, array_combine(
                 array_column($list['hydra:member'], 'id'),
-                array_map(static fn (array $item): array => [$item['schemaVersion'], $item['status'], $item['statusReason']], $list['hydra:member']),
+                array_map(static fn (array $item): array => [$item['schemaVersion'], $item['status'], $item['statusReason'], $item['statusCause']], $list['hydra:member']),
             ));
         }
         self::assertSame($queries[0], $queries[1]);
     }
 
-    /** The bundle does not write a reason itself, but tells one that is stored, for as long as the item is outdated. */
+    /** A reason stored without a cause does not make the item outdated, but is told for as long as it is. */
     public function testStoredReasonIsToldUntilTheItemIsLifted(): void
     {
         $id = $this->create(['title' => 'Chair']);
@@ -204,11 +205,11 @@ final class OutdatedItemWriteTest extends WebTestCase
         self::assertSame([1, ...self::VALID], $this->state($id));
 
         $this->version(2, ['required' => ['sku']]);
-        self::assertSame([1, 'outdated', 'The field sku is missing.'], $this->state($id));
+        self::assertSame([1, 'outdated', 'The field sku is missing.', 'newer_schema_version'], $this->state($id));
 
         $this->put($id, ['title' => 'Chair']);
         self::assertResponseStatusCodeSame(422);
-        self::assertSame([1, 'outdated', 'The field sku is missing.'], $this->state($id));
+        self::assertSame([1, 'outdated', 'The field sku is missing.', 'newer_schema_version'], $this->state($id));
 
         $this->put($id, ['title' => 'Chair', 'sku' => 'A-1']);
         self::assertResponseStatusCodeSame(200);
@@ -217,6 +218,38 @@ final class OutdatedItemWriteTest extends WebTestCase
 
         $this->version(3, []);
         self::assertSame([2, ...self::OUTDATED], $this->state($id));
+    }
+
+    /** Every way to read the item tells it, also on the newest version, and it wins over a newer version. */
+    public function testRemovedReferenceIsToldByEveryReadingOperation(): void
+    {
+        $id = $this->create(['title' => 'Chair', 'widget' => $this->widgets[0]]);
+        $valid = $this->create(['title' => 'Table', 'widget' => $this->widgets[0]]);
+        $states = function () use ($id, $valid): array {
+            $answers = [
+                [$this->json('GET', self::ITEMS.'/'.$id, self::BOTH), $this->json('GET', self::ITEMS.'/'.$valid, self::BOTH)],
+                $this->json('GET', self::ITEMS, self::BOTH)['hydra:member'],
+                $this->json('GET', '/api/collection-items?refersTo='.$this->widgets[0], self::BOTH)['hydra:member'],
+            ];
+
+            return array_map(static fn (array $items): array => array_column(
+                array_map(static fn (array $item): array => [$item['id'], [$item['schemaVersion'], $item['status'], $item['statusReason'], $item['statusCause']]], $items),
+                1,
+                0,
+            ), $answers);
+        };
+        $connection = TestDatabase::connection($this->client->getKernel());
+
+        $connection->update('collections_item', ['status_cause' => 'reference_removed'], ['id' => $id]);
+        $default = [1, 'outdated', 'A deletion removed a reference, and the data no longer matches its schema version.', 'reference_removed'];
+        self::assertEquals(array_fill(0, 3, [$id => $default, $valid => [1, ...self::VALID]]), $states());
+
+        $connection->update('collections_item', ['status_reason' => 'The field /sku is missing.'], ['id' => $id]);
+        $stored = [1, 'outdated', 'The field /sku is missing.', 'reference_removed'];
+        self::assertEquals(array_fill(0, 3, [$id => $stored, $valid => [1, ...self::VALID]]), $states());
+
+        $this->version(2, []);
+        self::assertEquals(array_fill(0, 3, [$id => $stored, $valid => [1, ...self::OUTDATED]]), $states());
     }
 
     /** An outdated item is deleted like any other. */
@@ -232,9 +265,9 @@ final class OutdatedItemWriteTest extends WebTestCase
     }
 
     /**
-     * Number, status and reason of the item, which the single answer and the list agree on.
+     * Number, status, reason and cause of the item, which the single answer and the list agree on.
      *
-     * @return array{int, string, ?string}
+     * @return array{int, string, ?string, ?string}
      */
     private function state(string $id): array
     {
@@ -243,7 +276,7 @@ final class OutdatedItemWriteTest extends WebTestCase
         $states = [];
         foreach ([$item, $this->json('GET', self::ITEMS, self::BOTH)['hydra:member'][0]] as $answer) {
             self::assertSame($id, $answer['id']);
-            $states[] = [$answer['schemaVersion'], $answer['status'], $answer['statusReason']];
+            $states[] = [$answer['schemaVersion'], $answer['status'], $answer['statusReason'], $answer['statusCause']];
         }
         self::assertSame($states[0], $states[1]);
 

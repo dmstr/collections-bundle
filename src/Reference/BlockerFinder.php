@@ -14,15 +14,14 @@ use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\State\VisibleCollections;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
-use Symfony\Bridge\Doctrine\Types\UuidType;
 use Symfony\Component\Uid\Uuid;
 
 /**
- * The one search for the items that refer to something about to be deleted,
- * an item or an entity of the host. It looks up type and identifier in the
- * reference index, never the IRI, which depends on the router.
+ * Tells which items keep something from being deleted, items or an entity of
+ * the host: those that refer to it ({@see ReferenceSearch}), by any field or
+ * by certain ones.
  *
- * Call it after the row to delete is locked ({@see RowLock::Delete}): only a
+ * Call it after the rows to delete are locked ({@see RowLock::Delete}): only a
  * statement that starts later sees the reference of a saver the lock has
  * waited for.
  *
@@ -37,33 +36,16 @@ final class BlockerFinder
     ) {
     }
 
-    /** What refers to $item, apart from itself. */
-    public function forItem(EntityManagerInterface $entityManager, Item $item): ReferenceBlockers
-    {
-        return $this->find($entityManager, [ReferenceSchemaWalker::ITEM_RESOURCE], $item->getId()->toRfc4122(), $item);
-    }
-
     /**
-     * What refers to an entity that is no item.
+     * What refers to one or several of $targets. An item counts once, however
+     * many of them it refers to.
      *
-     * @param non-empty-list<string> $types the short names of its resource class
+     * @param list<string>                               $dying  ids of the items whose references do not count, because they are deleted too
+     * @param non-empty-array<string, list<string>>|null $fields the field paths that count, by the id of the schema version the item follows, null for all
      */
-    public function forEntity(EntityManagerInterface $entityManager, array $types, string $identifier): ReferenceBlockers
+    public function forTargets(EntityManagerInterface $entityManager, DeletionTargets $targets, array $dying = [], ?array $fields = null): ReferenceBlockers
     {
-        return $this->find($entityManager, $types, $identifier, null);
-    }
-
-    /** @param non-empty-list<string> $types */
-    private function find(EntityManagerInterface $entityManager, array $types, string $identifier, ?Item $item): ReferenceBlockers
-    {
-        $references = static function (string $select) use ($entityManager, $types, $identifier, $item): QueryBuilder {
-            return self::bind(
-                $entityManager->createQueryBuilder()->select($select)->from(ItemReference::class, 'r')->where(self::condition($item)),
-                $types,
-                $identifier,
-                $item,
-            );
-        };
+        $references = static fn (string $select): QueryBuilder => ReferenceSearch::query($entityManager, $select, $targets, $dying, $fields);
 
         $total = (int) $references('COUNT(DISTINCT IDENTITY(r.item))')->getQuery()->getSingleScalarResult();
         // The permission for reading items at all, which an operation checks otherwise.
@@ -75,12 +57,12 @@ final class BlockerFinder
             ->select('i.id AS id', 'c.slug AS slug')
             ->from(Item::class, 'i')
             ->join('i.collection', 'c')
-            // Not a join: an item may refer to the target in several fields.
-            ->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.self::condition($item).')')
             ->orderBy('i.id', 'ASC')
             ->setMaxResults(ReferenceBlockers::MAX_LISTED);
+        // Not a join: an item may refer to the targets in several fields.
+        $visible->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.ReferenceSearch::condition($visible, $targets, $dying, $fields).')');
         /** @var list<array{id: Uuid, slug: string}> $items */
-        $items = $this->collections->restrictForItems(self::bind($visible, $types, $identifier, $item), 'c')->getQuery()->getArrayResult();
+        $items = $this->collections->restrictForItems($visible, 'c')->getQuery()->getArrayResult();
         if ([] === $items) {
             return new ReferenceBlockers([], $total);
         }
@@ -108,27 +90,5 @@ final class BlockerFinder
         }
 
         return new ReferenceBlockers($blockers, $total);
-    }
-
-    /** The condition for a reference (alias `r`) to the target; its parameters are set by {@see self::bind()}. */
-    private static function condition(?Item $item): string
-    {
-        return 'r.targetType IN (:targetTypes) AND r.targetIdentifier = :targetIdentifier AND '
-            .(null === $item ? 'r.targetCollectionId IS NULL' : 'r.targetCollectionId = :targetCollection AND r.item <> :target');
-    }
-
-    /** @param non-empty-list<string> $types */
-    private static function bind(QueryBuilder $queryBuilder, array $types, string $identifier, ?Item $item): QueryBuilder
-    {
-        $queryBuilder
-            ->setParameter('targetTypes', $types)
-            ->setParameter('targetIdentifier', $identifier);
-        if (null !== $item) {
-            $queryBuilder
-                ->setParameter('targetCollection', $item->getCollection()->getId(), UuidType::NAME)
-                ->setParameter('target', $item->getId(), UuidType::NAME);
-        }
-
-        return $queryBuilder;
     }
 }

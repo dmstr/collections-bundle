@@ -9,34 +9,39 @@ namespace Dmstr\Collections\Reference;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\SchemaVersion;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 
 /**
- * Tells a host whether items refer to one of its entities, before the host
- * deletes it. Inject it by its class name and ask inside the transaction
- * that deletes the entity:
+ * For a host that deletes one of its entities to which items refer. Inject it
+ * by its class name and call it inside the transaction that deletes the
+ * entity:
  *
  *     $connection->beginTransaction();
- *     $blockers = $guard->check($entity);
- *     if ($blockers->isBlocked()) {
+ *     $result = $guard->apply($entity);
+ *     if ($result->isRefused()) {
  *         $connection->rollBack();
  *
- *         throw $blockers->toHttpException();
+ *         throw $result->toHttpException();
  *     }
  *     $entityManager->remove($entity);
  *     $entityManager->flush();
  *     $connection->commit();
  *
- * It locks the row of the entity until the transaction ends. An item that is
- * saved meanwhile waits, and is refused when the entity is gone; an item
- * that was saved first is among the blockers. The guard never deletes
- * anything. Roll back before you throw: Doctrine's `wrapInTransaction()`
- * would close the entity manager.
+ * {@see self::apply()} does to the items what their schemas say
+ * ({@see DeleteRule}), whatever the caller may read or write, the same as the
+ * deletion of an item. {@see self::check()} changes nothing and lets every
+ * reference block, whatever its rule.
  *
- * Whoever asks learns the number of all items that refer to the entity, but
- * only the ones they may read by name; without a login, as on the command
- * line, none.
+ * Both lock the row of the entity until the transaction ends. An item that is
+ * saved meanwhile waits, and is refused when the entity is gone; an item that
+ * was saved first is found. The guard never deletes the entity: a host that
+ * commits without doing so keeps it, but not the references. Roll back before
+ * you throw: Doctrine's `wrapInTransaction()` would close the entity manager.
+ *
+ * Whoever asks learns the number of all items that block, but only the ones
+ * they may read by name; without a login, as on the command line, none.
  */
 final class CollectionReferenceGuard
 {
@@ -44,6 +49,8 @@ final class CollectionReferenceGuard
         private readonly ManagerRegistry $registry,
         private readonly ReferenceResolver $resolver,
         private readonly BlockerFinder $blockerFinder,
+        private readonly DeletionPlanner $planner,
+        private readonly DeletionExecutor $executor,
     ) {
     }
 
@@ -60,10 +67,59 @@ final class CollectionReferenceGuard
      */
     public function check(object $entity): ReferenceBlockers
     {
+        $entityManager = $this->entityManager();
+        $target = $this->lock($entityManager, $entity);
+
+        return null === $target ? new ReferenceBlockers() : $this->blockerFinder->forTargets($entityManager, $target);
+    }
+
+    /**
+     * Removes the references to $entity, or deletes the items that refer to
+     * it, as the schema version each item follows has it, and the same for
+     * items that refer to a deleted one. Either all of it happens or, when the
+     * result is refused, nothing. An item that no longer matches its schema
+     * version without the reference is outdated afterwards.
+     *
+     * The items are written past the entity manager, without events: loaded
+     * ones are read again, deleted ones detached. So flush pending changes of
+     * items before, and clear the entity manager when you roll back after
+     * something was changed.
+     *
+     * @throws ReferenceConflictException when the database ended the transaction
+     *                                    because of another one; roll it back
+     * @throws \LogicException            as {@see self::check()}
+     */
+    public function apply(object $entity): DeletionResult
+    {
+        $entityManager = $this->entityManager();
+        try {
+            $target = $this->lock($entityManager, $entity);
+
+            return null === $target
+                ? new DeletionResult()
+                : $this->executor->execute($entityManager, $this->planner->plan($entityManager, $target));
+        } catch (DeadlockException $e) {
+            throw new ReferenceConflictException($e);
+        }
+    }
+
+    private function entityManager(): EntityManagerInterface
+    {
         $entityManager = $this->registry->getManagerForClass(Item::class);
         if (!$entityManager instanceof EntityManagerInterface) {
             throw new \LogicException('No Doctrine ORM entity manager manages '.Item::class.'.');
         }
+
+        return $entityManager;
+    }
+
+    /**
+     * Locks the row of $entity and tells how items refer to it, null when none can.
+     *
+     * @throws \LogicException see {@see self::check()}
+     */
+    private function lock(EntityManagerInterface $entityManager, object $entity): ?DeletionTargets
+    {
         if (!$entityManager->getConnection()->isTransactionActive()) {
             throw new \LogicException('Ask for references inside the transaction that deletes the entity; without one, nothing keeps new references out.');
         }
@@ -73,7 +129,7 @@ final class CollectionReferenceGuard
 
         $manager = $this->registry->getManagerForClass($entity::class);
         if (null === $manager) {
-            return new ReferenceBlockers();
+            return null;
         }
         if (!$manager instanceof EntityManagerInterface || $manager->getConnection() !== $entityManager->getConnection()) {
             throw new \LogicException('The entity is stored on another database connection than the references, so its deletion cannot be protected.');
@@ -81,7 +137,7 @@ final class CollectionReferenceGuard
 
         $types = $this->resolver->typesOf($entity);
         if ([] === $types) {
-            return new ReferenceBlockers();
+            return null;
         }
         $identifier = $this->resolver->identifierOf($entity);
         if (null === $identifier) {
@@ -90,11 +146,11 @@ final class CollectionReferenceGuard
                 throw new \LogicException('The entity has no identifier: it is not stored yet, or was deleted before asking.');
             }
 
-            return new ReferenceBlockers();
+            return null;
         }
 
         RowLocks::lock($manager, $identifier->class, [$identifier->value], RowLock::Delete);
 
-        return $this->blockerFinder->forEntity($entityManager, $types, $identifier->text);
+        return new DeletionTargets(entityTypes: $types, entityIdentifier: $identifier->text);
     }
 }
