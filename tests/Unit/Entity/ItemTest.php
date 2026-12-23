@@ -9,11 +9,12 @@ namespace Dmstr\Collections\Tests\Unit\Entity;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
 use Dmstr\Collections\Entity\ItemStatus;
+use Dmstr\Collections\Entity\ItemStatusCause;
 use Dmstr\Collections\Entity\SchemaVersion;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Status and reason of an item, derived from the newest published version the caller sets. */
+/** Status, cause and reason of an item, derived from the newest published version the caller sets and from what is stored. */
 final class ItemTest extends TestCase
 {
     /** @return iterable<string, array{?int, ?string, ItemStatus, ?string}> newest published version, stored reason, status, reason */
@@ -37,6 +38,61 @@ final class ItemTest extends TestCase
 
         self::assertSame($status, $item->getStatus());
         self::assertSame($reason, $item->getStatusReason());
+        self::assertSame(ItemStatus::Valid === $status ? null : ItemStatusCause::NewerSchemaVersion, $item->getStatusCause());
+    }
+
+    /** @return iterable<string, array{?int}> newest published version */
+    public static function currentVersions(): iterable
+    {
+        yield 'nothing published' => [null];
+        yield 'on the newest version' => [2];
+        yield 'newer version' => [3];
+    }
+
+    #[DataProvider('currentVersions')]
+    public function testRemovedReferenceMakesTheItemOutdatedOnEveryVersion(?int $current): void
+    {
+        $item = self::item();
+        $item->setCurrentVersion($current);
+        $status = $item->getStatus();
+
+        $item->markReferenceRemoved('Removed.');
+        self::assertSame([ItemStatus::Outdated, ItemStatusCause::ReferenceRemoved, 'Removed.'], [$item->getStatus(), $item->getStatusCause(), $item->getStatusReason()]);
+
+        $item->setStatusReason(null);
+        self::assertSame(
+            [ItemStatus::Outdated, ItemStatusCause::ReferenceRemoved, 'A deletion removed a reference, and the data no longer matches its schema version.'],
+            [$item->getStatus(), $item->getStatusCause(), $item->getStatusReason()],
+        );
+
+        self::assertTrue($item->clearStatus());
+        self::assertSame($status, $item->getStatus());
+    }
+
+    public function testRemovedReferenceCountsBeforeTheNewestVersionIsSet(): void
+    {
+        $item = self::item();
+        $item->markReferenceRemoved('Removed.');
+
+        self::assertSame(ItemStatus::Outdated, $item->getStatus());
+    }
+
+    public function testClearStatusTellsWhetherAnythingWasStored(): void
+    {
+        $item = self::item();
+        // Outdated, but nothing of it is stored.
+        $item->setCurrentVersion(3);
+        self::assertFalse($item->clearStatus());
+
+        $item->setStatusReason('Stored.');
+        self::assertTrue($item->clearStatus());
+        self::assertSame(Item::DEFAULT_STATUS_REASON, $item->getStatusReason());
+
+        $item->markReferenceRemoved('Removed.');
+        self::assertTrue($item->clearStatus());
+        self::assertSame(ItemStatusCause::NewerSchemaVersion, $item->getStatusCause());
+        self::assertSame(Item::DEFAULT_STATUS_REASON, $item->getStatusReason());
+        self::assertFalse($item->clearStatus());
     }
 
     public function testAnItemIsValidUntilTheNewestVersionIsSet(): void

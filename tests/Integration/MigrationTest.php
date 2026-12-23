@@ -12,6 +12,7 @@ use Dmstr\Collections\Migrations\Version20261222120000;
 use Dmstr\Collections\Migrations\Version20261222130000;
 use Dmstr\Collections\Migrations\Version20261222140000;
 use Dmstr\Collections\Migrations\Version20261223090000;
+use Dmstr\Collections\Migrations\Version20261223100000;
 use Dmstr\Collections\Tests\Kernel\TestDatabase;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -25,8 +26,8 @@ use Symfony\Component\Uid\Uuid;
 /**
  * The bundle migrations run on an empty database, down to the first version
  * and up again, the third one keeps the data of version 0.2.0, the fourth one
- * the collections stored before it, the fifth one the items, and the sixth
- * one the reference index.
+ * the collections stored before it, the fifth and the seventh one the items,
+ * and the sixth one the reference index.
  */
 #[Group('database')]
 final class MigrationTest extends KernelTestCase
@@ -196,7 +197,7 @@ final class MigrationTest extends KernelTestCase
         $before = [$items(), $this->data($connection)];
         self::assertArrayNotHasKey('status_reason', $before[0][0]);
 
-        $after = [array_map(static fn (array $row): array => $row + ['status_reason' => null], $before[0]), $before[1]];
+        $after = [array_map(static fn (array $row): array => $row + ['status_reason' => null, 'status_cause' => null], $before[0]), $before[1]];
         TestDatabase::run($kernel, 'latest');
         self::assertSame($after, [$items(), $this->data($connection)]);
         self::assertSame(['data_type' => 'text', 'is_nullable' => 'YES', 'column_default' => null], $connection->fetchAssociative(
@@ -269,6 +270,53 @@ final class MigrationTest extends KernelTestCase
 
             TestDatabase::run($kernel, Version20261222140000::class);
             self::assertSame([$before, []], [$references(), $indexes()], $direction);
+        }
+    }
+
+    public function testStatusCauseMigrationKeepsTheItems(): void
+    {
+        $kernel = self::bootKernel();
+        $connection = TestDatabase::connection($kernel);
+        TestDatabase::recreateSchema($connection);
+        TestDatabase::run($kernel, Version20261223090000::class);
+
+        $collection = $this->insertCollection($connection, 'products');
+        $published = $this->insertVersion($connection, $collection, 1, 'published', '{"type": "object"}');
+        foreach (['{"title": "Ä chair", "price": 12.50}' => null, '{}' => 'The title is missing.'] as $data => $reason) {
+            $connection->insert('collections_item', [
+                'id' => Uuid::v7()->toRfc4122(),
+                'collection_id' => $collection,
+                'schema_version_id' => $published,
+                'data' => $data,
+                'status_reason' => $reason,
+                'created_at' => '2026-12-21 12:00:00+00',
+                'updated_at' => '2026-12-21 12:00:00+00',
+            ]);
+        }
+        $items = static fn (): array => $connection->fetchAllAssociative('SELECT * FROM collections_item ORDER BY id');
+        $before = [$items(), $this->data($connection)];
+        self::assertArrayNotHasKey('status_cause', $before[0][0]);
+        $after = [array_map(static fn (array $row): array => $row + ['status_cause' => null], $before[0]), $before[1]];
+
+        foreach (['up', 'up again'] as $direction) {
+            TestDatabase::run($kernel, 'latest');
+            self::assertSame($after, [$items(), $this->data($connection)], $direction);
+            self::assertSame(['data_type' => 'character varying', 'character_maximum_length' => 32, 'is_nullable' => 'YES'], $connection->fetchAssociative(
+                <<<'SQL'
+                    SELECT data_type, character_maximum_length, is_nullable
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema() AND table_name = 'collections_item' AND column_name = 'status_cause'
+                    SQL,
+            ), $direction);
+
+            $entityManager = TestDatabase::entityManager($kernel);
+            $diff = (new SchemaTool($entityManager))->getUpdateSchemaSql($entityManager->getMetadataFactory()->getAllMetadata());
+            self::assertSame([], array_values(array_filter($diff, static fn (string $sql): bool => str_contains($sql, 'collections_'))), $direction);
+
+            // Only the cause is lost on the way down, the reason stays.
+            $connection->executeStatement("UPDATE collections_item SET status_cause = 'reference_removed'");
+            TestDatabase::run($kernel, Version20261223090000::class);
+            self::assertSame($before, [$items(), $this->data($connection)], $direction);
         }
     }
 
@@ -363,9 +411,9 @@ final class MigrationTest extends KernelTestCase
     /** Every migration of the bundle is executed. */
     private function isExecuted(Connection $connection): bool
     {
-        return 6 === (int) $connection->fetchOne(
-            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?, ?, ?, ?)',
-            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class, Version20261222130000::class, Version20261222140000::class, Version20261223090000::class],
+        return 7 === (int) $connection->fetchOne(
+            'SELECT count(*) FROM doctrine_migration_versions WHERE version IN (?, ?, ?, ?, ?, ?, ?)',
+            [Version20261221120000::class, Version20261221130000::class, Version20261222120000::class, Version20261222130000::class, Version20261222140000::class, Version20261223090000::class, Version20261223100000::class],
         );
     }
 }
