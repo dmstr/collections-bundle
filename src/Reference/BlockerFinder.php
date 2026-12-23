@@ -19,10 +19,10 @@ use Symfony\Component\Uid\Uuid;
 
 /**
  * The one search for the items that refer to something about to be deleted,
- * an item or an entity of the host. It looks up type and identifier in the
+ * items or an entity of the host. It looks up type and identifier in the
  * reference index, never the IRI, which depends on the router.
  *
- * Call it after the row to delete is locked ({@see RowLock::Delete}): only a
+ * Call it after the rows to delete are locked ({@see RowLock::Delete}): only a
  * statement that starts later sees the reference of a saver the lock has
  * waited for.
  *
@@ -40,7 +40,9 @@ final class BlockerFinder
     /** What refers to $item, apart from itself. */
     public function forItem(EntityManagerInterface $entityManager, Item $item): ReferenceBlockers
     {
-        return $this->find($entityManager, [ReferenceSchemaWalker::ITEM_RESOURCE], $item->getId()->toRfc4122(), $item);
+        $id = $item->getId()->toRfc4122();
+
+        return $this->forTargets($entityManager, new DeletionTargets(items: [$item->getCollection()->getId()->toRfc4122() => [$id]]), [$id]);
     }
 
     /**
@@ -50,19 +52,21 @@ final class BlockerFinder
      */
     public function forEntity(EntityManagerInterface $entityManager, array $types, string $identifier): ReferenceBlockers
     {
-        return $this->find($entityManager, $types, $identifier, null);
+        return $this->forTargets($entityManager, new DeletionTargets(entityTypes: $types, entityIdentifier: $identifier));
     }
 
-    /** @param non-empty-list<string> $types */
-    private function find(EntityManagerInterface $entityManager, array $types, string $identifier, ?Item $item): ReferenceBlockers
+    /**
+     * What refers to one or several of $targets. An item counts once, however
+     * many of them it refers to.
+     *
+     * @param list<string> $dying ids of the items whose references do not count, because they are deleted too
+     */
+    public function forTargets(EntityManagerInterface $entityManager, DeletionTargets $targets, array $dying = []): ReferenceBlockers
     {
-        $references = static function (string $select) use ($entityManager, $types, $identifier, $item): QueryBuilder {
-            return self::bind(
-                $entityManager->createQueryBuilder()->select($select)->from(ItemReference::class, 'r')->where(self::condition($item)),
-                $types,
-                $identifier,
-                $item,
-            );
+        $references = static function (string $select) use ($entityManager, $targets, $dying): QueryBuilder {
+            $queryBuilder = $entityManager->createQueryBuilder()->select($select)->from(ItemReference::class, 'r');
+
+            return $queryBuilder->where(self::condition($queryBuilder, $targets, $dying));
         };
 
         $total = (int) $references('COUNT(DISTINCT IDENTITY(r.item))')->getQuery()->getSingleScalarResult();
@@ -75,12 +79,12 @@ final class BlockerFinder
             ->select('i.id AS id', 'c.slug AS slug')
             ->from(Item::class, 'i')
             ->join('i.collection', 'c')
-            // Not a join: an item may refer to the target in several fields.
-            ->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.self::condition($item).')')
             ->orderBy('i.id', 'ASC')
             ->setMaxResults(ReferenceBlockers::MAX_LISTED);
+        // Not a join: an item may refer to the targets in several fields.
+        $visible->where('EXISTS (SELECT r.id FROM '.ItemReference::class.' r WHERE r.item = i AND '.self::condition($visible, $targets, $dying).')');
         /** @var list<array{id: Uuid, slug: string}> $items */
-        $items = $this->collections->restrictForItems(self::bind($visible, $types, $identifier, $item), 'c')->getQuery()->getArrayResult();
+        $items = $this->collections->restrictForItems($visible, 'c')->getQuery()->getArrayResult();
         if ([] === $items) {
             return new ReferenceBlockers([], $total);
         }
@@ -110,25 +114,37 @@ final class BlockerFinder
         return new ReferenceBlockers($blockers, $total);
     }
 
-    /** The condition for a reference (alias `r`) to the target; its parameters are set by {@see self::bind()}. */
-    private static function condition(?Item $item): string
+    /**
+     * The condition for the references (alias `r`) that count, the one place
+     * that decides it. Its parameters are set on $queryBuilder.
+     *
+     * @param list<string> $dying
+     */
+    private static function condition(QueryBuilder $queryBuilder, DeletionTargets $targets, array $dying): string
     {
-        return 'r.targetType IN (:targetTypes) AND r.targetIdentifier = :targetIdentifier AND '
-            .(null === $item ? 'r.targetCollectionId IS NULL' : 'r.targetCollectionId = :targetCollection AND r.item <> :target');
-    }
-
-    /** @param non-empty-list<string> $types */
-    private static function bind(QueryBuilder $queryBuilder, array $types, string $identifier, ?Item $item): QueryBuilder
-    {
-        $queryBuilder
-            ->setParameter('targetTypes', $types)
-            ->setParameter('targetIdentifier', $identifier);
-        if (null !== $item) {
+        $alternatives = [];
+        if (null !== $targets->entityIdentifier) {
+            $alternatives[] = 'r.targetType IN (:entityTypes) AND r.targetIdentifier = :entityIdentifier AND r.targetCollectionId IS NULL';
             $queryBuilder
-                ->setParameter('targetCollection', $item->getCollection()->getId(), UuidType::NAME)
-                ->setParameter('target', $item->getId(), UuidType::NAME);
+                ->setParameter('entityTypes', $targets->entityTypes)
+                ->setParameter('entityIdentifier', $targets->entityIdentifier);
+        }
+        $number = 0;
+        foreach ($targets->items as $collectionId => $ids) {
+            $alternatives[] = 'r.targetType = :itemType AND r.targetIdentifier IN (:targetItems'.$number.') AND r.targetCollectionId = :targetCollection'.$number;
+            $queryBuilder
+                ->setParameter('itemType', ReferenceSchemaWalker::ITEM_RESOURCE)
+                ->setParameter('targetItems'.$number, $ids)
+                ->setParameter('targetCollection'.$number, Uuid::fromString($collectionId), UuidType::NAME);
+            ++$number;
         }
 
-        return $queryBuilder;
+        $condition = '(('.implode(') OR (', $alternatives).'))';
+        if ([] !== $dying) {
+            $condition .= ' AND r.item NOT IN (:dying)';
+            $queryBuilder->setParameter('dying', $dying);
+        }
+
+        return $condition;
     }
 }

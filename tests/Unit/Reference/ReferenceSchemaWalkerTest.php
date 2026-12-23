@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace Dmstr\Collections\Tests\Unit\Reference;
 
+use Dmstr\Collections\Reference\DeleteRule;
 use Dmstr\Collections\Reference\ReferenceField;
 use Dmstr\Collections\Reference\ReferenceSchemaWalker;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -52,6 +53,31 @@ final class ReferenceSchemaWalkerTest extends TestCase
         self::assertSame('articles', $related->collection);
         self::assertSame(['contacts', null, 'owner'], $contacts->segments);
         self::assertSame(['grid', null, null], $grid->segments);
+    }
+
+    /** Whatever the keyword holds, the field is found and is no problem. */
+    public function testFieldCarriesItsDeleteRule(): void
+    {
+        $rules = [];
+        foreach (['restrict', 'nullify', 'cascade', 'unknown', null, 7, ['cascade']] as $value) {
+            $rules[] = self::OWNER + ['x-on-delete' => $value];
+        }
+        $scan = (new ReferenceSchemaWalker())->scan(['properties' => [
+            'none' => self::OWNER,
+            'list' => ['type' => 'array', 'items' => self::RELATED + ['x-on-delete' => 'cascade'], 'x-on-delete' => 'nullify'],
+            'object' => ['type' => 'object', 'properties' => $rules],
+        ]]);
+
+        self::assertSame([], $scan->problems);
+        self::assertSame(
+            [
+                DeleteRule::Restrict,
+                DeleteRule::Cascade,
+                DeleteRule::Restrict, DeleteRule::Nullify, DeleteRule::Cascade,
+                DeleteRule::Restrict, DeleteRule::Restrict, DeleteRule::Restrict, DeleteRule::Restrict,
+            ],
+            array_map(static fn (ReferenceField $field): DeleteRule => $field->deleteRule, $scan->fields),
+        );
     }
 
     public function testRootField(): void

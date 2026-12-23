@@ -15,7 +15,9 @@ namespace Dmstr\Collections\Reference;
  * target: `x-resource` (API Platform short name of an entity, not `Item`)
  * or `x-collection` (slug of a collection of this bundle), each a non-empty
  * string, and `type` `"string"` or `["string", "null"]`. Whether the named
- * resource or collection exists is not checked here.
+ * resource or collection exists is not checked here. A field carries the
+ * {@see DeleteRule} its node names; a value that names none is no problem
+ * here, because published versions are read as well.
  *
  * Supported locations are the root and chains of `properties` and `items`
  * (a single schema object) to any depth. A reference node anywhere else
@@ -178,7 +180,12 @@ final class ReferenceSchemaWalker
 
         $field = null;
         if ([] === $found) {
-            $field = new ReferenceField($segments, $hasResource ? $node['x-resource'] : null, $hasCollection ? $node['x-collection'] : null);
+            $field = new ReferenceField(
+                $segments,
+                $hasResource ? $node['x-resource'] : null,
+                $hasCollection ? $node['x-collection'] : null,
+                DeleteRule::fromKeyword($node[DeleteRule::KEYWORD] ?? null),
+            );
             if (\strlen($field->path()) > self::MAX_PATH_LENGTH) {
                 $found[] = \sprintf('%s has a path longer than %d bytes.', $at, self::MAX_PATH_LENGTH);
             }

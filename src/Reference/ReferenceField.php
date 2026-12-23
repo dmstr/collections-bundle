@@ -14,6 +14,9 @@ namespace Dmstr\Collections\Reference;
  * The field is located by its {@see self::$segments} from the root of the
  * item data: a property name steps into an object, `null` steps into each
  * element of an array.
+ *
+ * {@see self::$deleteRule} is what the schema asks for when the target is
+ * deleted.
  */
 final readonly class ReferenceField
 {
@@ -24,6 +27,7 @@ final readonly class ReferenceField
         public array $segments,
         public ?string $resource,
         public ?string $collection,
+        public DeleteRule $deleteRule = DeleteRule::Restrict,
     ) {
         if ((null === $resource) === (null === $collection)) {
             throw new \InvalidArgumentException('A reference field has exactly one target: a resource or a collection.');
