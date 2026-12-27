@@ -13,8 +13,8 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * A command that does what an operation of the API does, with its rules and
- * refusals, but without a check of permissions ({@see CommandRunner}). It
- * never asks a question.
+ * refusals, but without a check of permissions ({@see CommandRunner}), and
+ * therefore not while a request is handled. It never asks a question.
  *
  * A subclass sets its arguments, options and help in `configure()`, calls
  * the parent at the end, and does its work in {@see self::perform()}. The
@@ -35,7 +35,8 @@ abstract class OperationCommand extends Command
 
     /**
      * Wrong arguments and options are exit code 2 here, where Symfony has 1,
-     * so that 1 always means that the operation was refused.
+     * so that they differ from a refused operation. A failure, which passes
+     * through as exception, normally ends with 1 as well.
      */
     public function run(InputInterface $input, OutputInterface $output): int
     {

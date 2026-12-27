@@ -20,10 +20,12 @@ use Symfony\Component\HttpFoundation\RequestStack;
  * every field of the resources of this bundle. A command of the host, or a
  * host that calls a service of this bundle, is not trusted.
  *
- * A request is never trusted, whoever started it: the run does not count as
- * long as the request stack holds one. So a request handled inside a run is
- * answered as always, and a command that a controller starts gets no more
- * than the user of the controller.
+ * A request is never trusted. A run does not start while the request stack
+ * holds one: the commands leave the permission of the operation unchecked, so
+ * one started from a controller would let its user do what they may not. And a
+ * request handled inside a run is answered as always, because the run does
+ * not count until that request is over. After the response, in
+ * `kernel.terminate`, the stack is empty and nothing of this can be noticed.
  *
  * @internal
  */
@@ -44,9 +46,15 @@ final class TrustedRun
      * @param \Closure(): T $run
      *
      * @return T
+     *
+     * @throws \LogicException when a request is handled; $run is not called then
      */
     public function run(\Closure $run): mixed
     {
+        if (null !== $this->requestStack->getCurrentRequest()) {
+            throw new \LogicException('The console commands of dmstr/collections-bundle check no permission, so they do not run while a request is handled. Use the REST API instead, or the services of the bundle after a permission check of your own.');
+        }
+
         // Not simply false afterwards: a run inside another one must not end it.
         $outer = $this->running;
         $this->running = true;

@@ -19,7 +19,8 @@ use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 /**
  * Runs what a command does as a trusted operator ({@see TrustedRun}) and
  * turns a refusal into the exit code and a message on standard error
- * ({@see Refusal}). Every other exception passes through to the console.
+ * ({@see Refusal}). Every other exception passes through to the console, also
+ * the one with which the trusted run does not start while a request is handled.
  *
  * @internal
  */
@@ -37,8 +38,7 @@ final readonly class CommandRunner
     public function run(InputInterface $input, OutputInterface $output, \Closure $perform): int
     {
         try {
-            $printer = new ResourcePrinter($this->serializer, $this->metadata, $this->pagination, $input, $output);
-            $this->trustedRun->run(static fn () => $perform($printer));
+            $this->trustedRun->run(fn () => $perform(new ResourcePrinter($this->serializer, $this->metadata, $this->pagination, $input, $output)));
 
             return Command::SUCCESS;
         } catch (\Exception $e) {

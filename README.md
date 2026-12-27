@@ -904,7 +904,7 @@ Every rule about the data stays in force: the validation of schemas and items, t
 
 Only these commands are trusted. Commands and workers of the host that use the services of the bundle, `ItemWriter` and `CollectionReferenceGuard` included, are treated as before (see [Checking access in your own code](#checking-access-in-your-own-code)).
 
-**Never start these commands on behalf of a user**, for example from a controller. While a request is handled the trust does not apply, so protected collections and fields stay hidden from that user. But the permission of the operation itself, such as `collections:schema_write` for changing a collection, is checked only by the REST operation, and not by the command. In a listener for `kernel.terminate` the request is already over, and a command started there is fully trusted.
+**Never start these commands on behalf of a user**, for example from a controller. The permission of an operation, such as `collections:schema_write` for changing a collection, is checked only by the REST operation, and not by the command. While a request is handled a command therefore refuses to run: it throws a `\LogicException` before it reads or writes anything, whatever the user may do. Use the REST API instead, or the services `CollectionLifecycle` and `ItemWriter` after a permission check of your own. In a listener for `kernel.terminate` the request is already over, so the command cannot notice it: started there, it runs and is fully trusted.
 
 ### Body
 
@@ -968,7 +968,7 @@ A refusal is written to standard error, and nothing to standard output. As table
 
 `status` is that of REST and absent for a reason only the console knows, for example a file that does not exist. `violations`, `blockers`, `totalBlockers` and `limit` are there when REST has them. Wrong arguments and options are always reported as text.
 
-Everything else is a failure and no refusal, for example a database that cannot be reached. Symfony's console reports it as text, also with `--format=json`, and chooses the exit code, normally 1, so a program that has to tell the two apart looks for the JSON on standard error. One failure needs attention: when publishing a draft or renaming a collection is stored, but the invalidation of the OpenAPI document fails, the command reports an error although the change is made (see [Limits and known limitations](#limits-and-known-limitations)).
+Everything else is a failure and no refusal, for example a database that cannot be reached, or a command started [while a request is handled](#who-may-use-them). Symfony's console reports it as text, also with `--format=json`, and chooses the exit code, normally 1, so a program that has to tell the two apart looks for the JSON on standard error. One failure needs attention: when publishing a draft or renaming a collection is stored, but the invalidation of the OpenAPI document fails, the command reports an error although the change is made (see [Limits and known limitations](#limits-and-known-limitations)).
 
 ### Base URL and references
 

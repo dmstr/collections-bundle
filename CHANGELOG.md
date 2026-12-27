@@ -6,12 +6,12 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-23
+## [0.8.0] - 2026-12-27
 
 Every REST operation has a console command that does the same. The REST API stays the same, and there is no migration. What a host has to do:
 
 - Expect the new dependency `symfony/console` `^7.4`, which Composer installs.
-- Know that the new commands check no permission: whoever can run `bin/console` sees and changes all collections, drafts and items. Never start them on behalf of a user, from a controller or a listener (README, "Who may use them").
+- Know that the new commands check no permission: whoever can run `bin/console` sees and changes all collections, drafts and items. Never start them on behalf of a user, from a controller or a listener: while a request is handled they throw a `\LogicException` and do nothing, but in `kernel.terminate` they cannot notice the request and are fully trusted (README, "Who may use them").
 - Set `framework.router.default_uri` with the sub-directory when the API is served below one, otherwise the commands refuse valid references and print wrong IRIs (README, "Base URL and references").
 - To give a command a further name, define a service with the command as `parent` and a tag `console.command` of its own (README, "Other names for the commands").
 
@@ -19,7 +19,7 @@ Every REST operation has a console command that does the same. The REST API stay
 
 - The commands `collections:collections`, `collections:schema-versions` and `collections:items`, which list or show one, `collections:collections:create`, `:update` and `:delete`, `collections:schema-versions:create`, `:replace`, `:discard` and `:publish`, `collections:items:create`, `:replace` and `:delete`, and `collections:collection-items`, which finds the items that refer to an IRI. They take the bodies, short ids, filters and pages of REST and refuse what REST refuses, with the same text.
 - The output as table or, with `--format=json`, as JSON; one object has the bytes of the answer in `application/json`. Refusals go to standard error, with exit code 1 where REST answers 404, 409 or 422, and 2 where it answers 400 or 413 and for wrong arguments and options.
-- A trust mode for these commands only. While one runs and no request is handled, the permissions of the bundle and those a collection names count as granted. Every rule about the data stays in force. Commands and workers of the host, its calls of `ItemWriter` and `CollectionReferenceGuard`, and all requests are treated as before.
+- A trust mode for these commands only. While one runs, the permissions of the bundle and those a collection names count as granted. A command refuses to run while a request is handled, and a request handled while a command runs is not trusted. Every rule about the data stays in force. Commands and workers of the host, its calls of `ItemWriter` and `CollectionReferenceGuard`, and all requests are treated as before.
 
 ### Changed
 

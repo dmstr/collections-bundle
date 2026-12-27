@@ -68,14 +68,24 @@ final class TrustedRunTest extends TestCase
         $trusted->run(static function () use ($trusted, $requests): void {
             $requests->push(new Request());
             self::assertFalse($trusted->isActive());
-            $trusted->run(static fn () => self::assertFalse($trusted->isActive()));
+            self::assertDoesNotStart($trusted);
+            self::assertFalse($trusted->isActive());
             $requests->pop();
             self::assertTrue($trusted->isActive());
         });
+    }
 
-        // As a command that a controller starts.
+    /** As a command that a controller starts. */
+    public function testDoesNotStartWhileARequestIsHandled(): void
+    {
+        $requests = new RequestStack();
+        $trusted = new TrustedRun($requests);
+
         $requests->push(new Request());
-        $trusted->run(static fn () => self::assertFalse($trusted->isActive()));
+        self::assertDoesNotStart($trusted);
+        $requests->pop();
+        self::assertFalse($trusted->isActive());
+        self::assertTrue($trusted->run($trusted->isActive(...)));
     }
 
     public function testAccessHoldsEveryPermissionInside(): void
@@ -95,5 +105,19 @@ final class TrustedRunTest extends TestCase
         self::assertNotContains(true, $decisions());
         self::assertNotContains(false, $trusted->run($decisions));
         self::assertNotContains(true, $decisions());
+    }
+
+    private static function assertDoesNotStart(TrustedRun $trusted): void
+    {
+        $called = false;
+        try {
+            $trusted->run(static function () use (&$called): void {
+                $called = true;
+            });
+            self::fail('The run started.');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('while a request is handled', $e->getMessage());
+        }
+        self::assertFalse($called);
     }
 }
