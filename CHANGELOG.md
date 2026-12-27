@@ -6,6 +6,27 @@ All notable changes to this bundle. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+Every REST operation has a console command that does the same. The REST API stays the same, and there is no migration. What a host has to do:
+
+- Expect the new dependency `symfony/console` `^7.4`, which Composer installs.
+- Know that the new commands check no permission: whoever can run `bin/console` sees and changes all collections, drafts and items. Never start them on behalf of a user, from a controller or a listener: while a request is handled they throw a `\LogicException` and do nothing, but in `kernel.terminate` they cannot notice the request and are fully trusted (README, "Who may use them").
+- Set `framework.router.default_uri` with the sub-directory when the API is served below one, otherwise the commands refuse valid references and print wrong IRIs (README, "Base URL and references").
+- To give a command a further name, define a service with the command as `parent` and a tag `console.command` of its own (README, "Other names for the commands").
+
+### Added
+
+- The commands `collections:collections`, `collections:schema-versions` and `collections:items`, which list or show one, `collections:collections:create`, `:update` and `:delete`, `collections:schema-versions:create`, `:replace`, `:discard` and `:publish`, `collections:items:create`, `:replace` and `:delete`, and `collections:collection-items`, which finds the items that refer to an IRI. They take the bodies, short ids, filters and pages of REST and refuse what REST refuses, with the same text.
+- The output as table or, with `--format=json`, as JSON; one object has the bytes of the answer in `application/json`. Refusals go to standard error, with exit code 1 where REST answers 404, 409 or 422, and 2 where it answers 400 or 413 and for wrong arguments and options.
+- A trust mode for these commands only. While one runs, the permissions of the bundle and those a collection names count as granted. A command refuses to run while a request is handled, and a request handled while a command runs is not trusted. Every rule about the data stays in force. Commands and workers of the host, its calls of `ItemWriter` and `CollectionReferenceGuard`, and all requests are treated as before.
+
+### Changed
+
+- New requirement: `symfony/console` `^7.4`.
+- The bundle decorates API Platform's access checker, the service `api_platform.security.resource_access_checker`, so that the commands can show the protected fields of its three resources. For every other resource, and outside these commands, the decorated checker decides as before; decorators of the host keep working.
+- The constructors of the providers and processors in `Dmstr\Collections\State` have changed, because reading, input checks and refusals moved into services that need no request. This concerns only a host that creates these objects itself; get them from the container instead. The new arguments of `CollectionAccess` and `ReferenceChecker` are optional.
+
 ## [0.7.0] - 2026-12-23
 
 The schema of an item says what happens to it when something it refers to is deleted: the deletion is refused, the reference is removed, or the item is deleted as well. What a host has to do:
@@ -220,7 +241,8 @@ First release: the data model of structured content and its migration. There is 
 - The abstract permissions `collections:schema_write`, `collections:schema_publish`, `collections:item_read` and `collections:item_write`, announced at the container tag `za7_core.permission`; the bundle grants no roles.
 - The workflow `Tests`, which runs the unit and integration suites on PostgreSQL 16 and 17 and checks the server's major version of each job first.
 
-[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/dmstr/collections-bundle/compare/0.8.0...HEAD
+[0.8.0]: https://github.com/dmstr/collections-bundle/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/dmstr/collections-bundle/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/dmstr/collections-bundle/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/dmstr/collections-bundle/compare/0.4.0...0.5.0

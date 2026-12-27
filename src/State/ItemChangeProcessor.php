@@ -12,12 +12,12 @@ use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
 use Dmstr\Collections\Entity\ContentCollection;
 use Dmstr\Collections\Entity\Item;
-use Dmstr\Collections\Item\ItemWriter;
+use Dmstr\Collections\Operation\ItemOperations;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Replaces and deletes an item: `PUT` with `{"data": {...}}` and `DELETE` of
- * `/collections/{slug}/items/{id}`, both through the {@see ItemWriter}.
+ * `/collections/{slug}/items/{id}`, both through {@see ItemOperations}.
  *
  * The {@see ItemProvider} has decided before that the caller may write the
  * items of the collection. Then the id decides, complete or shortened: 404
@@ -35,8 +35,7 @@ use Symfony\Component\HttpFoundation\Request;
 final class ItemChangeProcessor implements ProcessorInterface
 {
     public function __construct(
-        private readonly ItemWriter $writer,
-        private readonly ItemStatusLoader $statusLoader,
+        private readonly ItemOperations $operations,
     ) {
     }
 
@@ -53,20 +52,12 @@ final class ItemChangeProcessor implements ProcessorInterface
         }
 
         $id = (string) ($uriVariables['id'] ?? '');
+        if ($operation instanceof Delete) {
+            $this->operations->delete($data, $id);
 
-        return ItemRefusal::translate(function () use ($data, $id, $request, $operation): ?Item {
-            if ($operation instanceof Delete) {
-                $this->writer->delete($data, $id);
+            return null;
+        }
 
-                return null;
-            }
-
-            $id = $this->writer->resolve($data, $id)->toRfc4122();
-            RequestContentType::assertAccepted($request, $operation);
-            $item = $this->writer->replace($data, $id, ItemBody::data($request));
-            $this->statusLoader->load([$item]);
-
-            return $item;
-        });
+        return $this->operations->replace($data, $id, RequestContentType::acceptedBody($request, $operation));
     }
 }

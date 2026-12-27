@@ -16,6 +16,7 @@ Symfony bundle for structured content. A collection is a named set of content ad
 - [Permissions per collection](#permissions-per-collection)
 - [Collections and schemas API](#collections-and-schemas-api)
 - [Items API](#items-api)
+- [Console commands](#console-commands)
 - [References](#references)
 - [Errors](#errors)
 - [OpenAPI document](#openapi-document)
@@ -39,12 +40,12 @@ Version 0.6.0 protects references: an item that other items refer to can no long
 
 Version 0.7.0 lets a schema say what happens to an item when something it refers to is deleted: the deletion is refused, the reference is removed, or the item is deleted as well (see [`x-on-delete`](#x-on-delete)). The rules apply to items and, through the guard, to entities of the host. An item that no longer matches its schema without a removed reference is `outdated`, and `statusCause` tells why (see [Status of an item](#status-of-an-item)). It has breaking changes and a migration; the [changelog](./CHANGELOG.md) names them.
 
-There is no console command.
+Version 0.8.0 adds a console command for every REST operation, for operators with access to the shell (see [Console commands](#console-commands)). The commands check no permission, but every rule about the data. The REST API stays the same, and there is no migration.
 
 ## Requirements
 
 - PHP 8.5 with the extension `sodium` (required by `dmstr/api-platform-utils-bundle` for its credential encryption)
-- Symfony 7.4 with SecurityBundle; the components `serializer`, `validator`, `property-access` and `expression-language` are required. `expression-language` is not optional: API Platform evaluates the `security` expressions of the operations with it, and without it those operations vanish from the OpenAPI document.
+- Symfony 7.4 with SecurityBundle; the components `console`, `serializer`, `validator`, `property-access` and `expression-language` are required. `expression-language` is not optional: API Platform evaluates the `security` expressions of the operations with it, and without it those operations vanish from the OpenAPI document.
 - API Platform `^4.4.8`
 - `dmstr/api-platform-utils-bundle` `^0.11.1 || ^0.12.0`: the bundle uses its OpenAPI document invalidation, which is released in 0.12.0. There is no release 0.11.1; the alternative only keeps the constraint resolvable in a project that installs a development branch of the utils-bundle under the alias `0.11.1`. It will be narrowed to `^0.12.0`.
 - `opis/json-schema` `^2.6` for the check of schemas and the validation of item data
@@ -289,6 +290,8 @@ Every entry carries the UUID of the schema version as object id, which connects 
 
 Not recorded are items, collections and the permissions they name, changes made with DQL or SQL, saving the same schema again, and refused changes.
 
+Changes made with the [console commands](#console-commands) are recorded like those over REST, but without a user name, because nobody is logged in on the console.
+
 ### What to keep in mind
 
 - The log does not know the permissions of a collection: whoever may read it sees the schemas of hidden collections and of drafts as well.
@@ -308,7 +311,7 @@ The bundle defines four permissions in `Dmstr\Collections\Security\CollectionsPe
 
 The permissions are abstract: the bundle grants none of them to any role and ships no voter that decides them. Each one is announced at the container tag `za7_core.permission` with the attribute `permission`, so the host application can collect them, map them to its roles and decide them with its own voter. The operations check them with `is_granted('collections:…')`; a voter that abstains means access denied unless the application's access decision strategy says otherwise. An anonymous request gets the firewall's answer (usually 401), an authenticated one without the permission 403. Both are decided before the slug is looked up, so they do not tell whether a collection exists.
 
-The permissions work together: writing over REST needs `collections:item_read` as well in practice, and publishing needs `collections:schema_write` and `collections:item_read`; [What a caller sees](#what-a-caller-sees) explains why. The services `CollectionLifecycle` and `SchemaVersionPublisher` check no permission.
+The permissions work together: writing over REST needs `collections:item_read` as well in practice, and publishing needs `collections:schema_write` and `collections:item_read`; [What a caller sees](#what-a-caller-sees) explains why. The services `CollectionLifecycle` and `SchemaVersionPublisher` check no permission, and neither do the [console commands](#console-commands) of the bundle.
 
 ## Permissions per collection
 
@@ -393,7 +396,7 @@ $itemWriter->create($collection, $data);
 
 `ItemWriter` does not check whether the caller may write the collection, so ask the voter before calling any of its methods (see [Writing items from PHP](#writing-items-from-php)). It does check the references in the data for the current caller (see [References](#references)).
 
-Without a login, on the command line or in a worker, the voters of the host decide as for an anonymous caller. Normally everything is denied then. A host whose voters grant permissions to anonymous callers, or that sets `allow_if_all_abstain: true` while no voter decides them, grants registered permissions there as well.
+Without a login, in a command of the host or in a worker, the voters of the host decide as for an anonymous caller. Normally everything is denied then. A host whose voters grant permissions to anonymous callers, or that sets `allow_if_all_abstain: true` while no voter decides them, grants registered permissions there as well. The [console commands](#console-commands) of the bundle are the exception: they ask no voter.
 
 ## Collections and schemas API
 
@@ -858,6 +861,145 @@ The service `Dmstr\Collections\Item\ItemWriter` is the way to write items from P
 - **Other items.** What `delete()` does to the other items is written with a few SQL statements: Doctrine calls no events for them, and `updated_at` is set. Items that are loaded are read again when they were changed, and detached when they were deleted, so flush pending changes of any item first.
 - **Status.** `Item::getStatus()`, `getStatusCause()` and `getStatusReason()` depend on the current version of the collection, which is loaded only for the answers of the API. Set it with `Item::setCurrentVersion()` before; without it only the cause `reference_removed`, which is stored, makes an item `outdated`.
 
+## Console commands
+
+Every REST operation of the bundle has a console command that does the same, with the same rules, results and refusals. The commands are registered with the bundle; `--help` explains each one.
+
+| Command | REST operation |
+|---|---|
+| `collections:collections` | `GET /api/collections` |
+| `collections:collections <slug>` | `GET /api/collections/{slug}` |
+| `collections:collections:create` | `POST /api/collections` |
+| `collections:collections:update <slug>` | `PATCH /api/collections/{slug}` |
+| `collections:collections:delete <slug>` | `DELETE /api/collections/{slug}` |
+| `collections:schema-versions <slug>` | `GET /api/collections/{slug}/schema-versions` |
+| `collections:schema-versions <slug> <version>` | `GET /api/collections/{slug}/schema-versions/{version}` |
+| `collections:schema-versions:create <slug>` | `POST /api/collections/{slug}/schema-versions` |
+| `collections:schema-versions:replace <slug> <version>` | `PUT /api/collections/{slug}/schema-versions/{version}` |
+| `collections:schema-versions:discard <slug> <version>` | `DELETE /api/collections/{slug}/schema-versions/{version}` |
+| `collections:schema-versions:publish <slug> <version>` | `POST /api/collections/{slug}/schema-versions/{version}/publish` |
+| `collections:items <slug>` | `GET /api/collections/{slug}/items` |
+| `collections:items <slug> <id>` | `GET /api/collections/{slug}/items/{id}` |
+| `collections:items:create <slug>` | `POST /api/collections/{slug}/items` |
+| `collections:items:replace <slug> <id>` | `PUT /api/collections/{slug}/items/{id}` |
+| `collections:items:delete <slug> <id>` | `DELETE /api/collections/{slug}/items/{id}` |
+| `collections:collection-items <iri>` | `GET /api/collection-items?refersTo=<iri>` |
+
+From a new collection to its first item:
+
+```bash
+bin/console collections:collections:create --data='{"slug": "products", "name": "Products"}'
+bin/console collections:schema-versions:create products --file=schema-version.json
+bin/console collections:schema-versions:publish products 1 --data='{"draftToken": "0193f0a8-6a10-7d3b-8f52-4b1c9e7a2d60.1"}'
+bin/console collections:items:create products --data='{"data": {"title": "Chair"}}'
+```
+
+The file `schema-version.json` holds `{"schema": {…}}`, and the `draftToken` is part of the answer of the command before. An `<id>` can be [shortened](#short-ids) as over REST. The commands work at once: they never ask a question, not even before a deletion, and put nothing into a queue.
+
+### Who may use them
+
+The commands check no permission. Whoever runs one is a trusted operator, who sees and changes every collection, draft, item and field, whatever permissions a collection names, also one that is no longer registered. What protects the commands is the access to the shell, which allows changing the database anyway.
+
+Every rule about the data stays in force: the validation of schemas and items, the check that the target of a reference exists, published versions that never change, the [draft token](#draft-token-over-rest), [`x-on-delete`](#x-on-delete) with its limit of 1000 other items, and every 409.
+
+Only these commands are trusted. Commands and workers of the host that use the services of the bundle, `ItemWriter` and `CollectionReferenceGuard` included, are treated as before (see [Checking access in your own code](#checking-access-in-your-own-code)).
+
+**Never start these commands on behalf of a user**, for example from a controller. The permission of an operation, such as `collections:schema_write` for changing a collection, is checked only by the REST operation, and not by the command. While a request is handled a command therefore refuses to run: it throws a `\LogicException` before it reads or writes anything, whatever the user may do. Use the REST API instead, or the services `CollectionLifecycle` and `ItemWriter` after a permission check of your own. In a listener for `kernel.terminate` the request is already over, so the command cannot notice it: started there, it runs and is fully trusted.
+
+### Body
+
+The commands that create, replace, update or publish take the same JSON body as the REST operation, from exactly one source:
+
+- `--data='{…}'`: the body itself;
+- `--file=<path>`: a local file, absolute or relative to the working directory, no URL;
+- without both, standard input: `bin/console collections:items:create products < item.json`.
+
+The [limits](#limits-and-known-limitations) are those of REST, and there is no content type. The checks come in the order of REST: an unknown slug is told before anything about the body, and also before a file that does not exist. Two sources at once, or none while standard input is a terminal, are wrong use of the command and refused before that.
+
+An empty body is refused as over REST (400). To create a draft as a copy of the current version, send `{}`:
+
+```bash
+bin/console collections:schema-versions:create products --data='{}'
+```
+
+`collections:schema-versions:discard` has no body and takes the token as option, `--draft-token=<token>`.
+
+### Output
+
+Every command has the option `--format` with `table` (the default) or `json`.
+
+- **One object as JSON** has exactly the bytes REST answers with in `application/json`, followed by a line break.
+- **A list as JSON** is an object: `{"entries": […], "total": 31, "page": 1, "pageSize": 30}`. The entries are those of REST, `total` counts all pages, and `page` and `pageSize` are `null` when the host has turned paging off.
+- **`collections:collection-items`** puts the IRI of each item in front as `iri`, because an entry would not tell its collection otherwise.
+- **Deleting and discarding** write one line as table and nothing as JSON.
+
+Tables are for people. In lists they cut objects and arrays off after 100 characters, and they show control characters from the data in a visible form such as `\u001b`, so stored data cannot manipulate the terminal. JSON is meant for programs and keeps the bytes of REST: characters below U+0020 are always escaped there, but DEL and the control characters U+0080 to U+009F may appear as they are.
+
+The four commands that list take `--page` and `--page-size`. `--page-size` has an effect only when the host lets clients choose the page size (`pagination_client_items_per_page` of API Platform), and is limited by its largest one (`pagination_maximum_items_per_page`); otherwise it is ignored, as over REST. `pageSize` in the JSON is the size that was used.
+
+### Filters
+
+`collections:items <slug>` takes the parameters described under [Filtering and sorting the list](#filtering-and-sorting-the-list), and `refersTo`, with the option `--filter`, which can be repeated:
+
+```bash
+bin/console collections:items products \
+    --filter='title[contains]=chair' --filter='price[lte]=50' --filter='order[price]=desc'
+bin/console collections:items products --filter='size[]=s' --filter='size[]=m'
+```
+
+- Names and notation are those of the URL, but nothing is URL-encoded: `--filter='at[after]=2026-01-10T12:00:00+02:00'`.
+- The name ends at the first `=`, so a field whose name contains `=` can be neither filtered nor sorted by here.
+- A filter without `=` is refused. A name that is no field to filter or sort by is ignored, as over REST.
+- `--page` and `--page-size` go before a paging parameter given as filter.
+
+### Refusals and exit codes
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done |
+| 1 | refused, where REST answers 404, 409 or 422 |
+| 2 | the input cannot be used: where REST answers 400 or 413, and for wrong arguments, options or sources of the body |
+
+A refusal is written to standard error, and nothing to standard output. As table it is the text of REST, for a 422 with violations one line each, such as `data/title: The data (integer) must match the type: string`. With `--format=json` it is one line of JSON:
+
+```json
+{"status":422,"detail":"data/title: The data (integer) must match the type: string","violations":[{"propertyPath":"data/title","message":"The data (integer) must match the type: string"}]}
+```
+
+`status` is that of REST and absent for a reason only the console knows, for example a file that does not exist. `violations`, `blockers`, `totalBlockers` and `limit` are there when REST has them. Wrong arguments and options are always reported as text.
+
+Everything else is a failure and no refusal, for example a database that cannot be reached, or a command started [while a request is handled](#who-may-use-them). Symfony's console reports it as text, also with `--format=json`, and chooses the exit code, normally 1, so a program that has to tell the two apart looks for the JSON on standard error. One failure needs attention: when publishing a draft or renaming a collection is stored, but the invalidation of the OpenAPI document fails, the command reports an error although the change is made (see [Limits and known limitations](#limits-and-known-limitations)).
+
+### Base URL and references
+
+The console knows no request, so Symfony builds IRIs there from the setting `default_uri`. A host whose API is served below a sub-directory has to name the same one there:
+
+```yaml
+# config/packages/routing.yaml
+framework:
+    router:
+        default_uri: 'https://example.com/shop'
+```
+
+Otherwise the commands refuse valid references as not canonical and print IRIs without the sub-directory. For a host at the root of its domain the setting makes no difference to the bundle.
+
+References to entities of the host (`x-resource`) are resolved through the host's own provider. One that needs a user or a request may find nothing on the console, and the reference is refused then.
+
+### Other names for the commands
+
+A host can give a command a further name with a service definition that inherits from the command and has a tag of its own:
+
+```yaml
+# config/services.yaml
+services:
+    host.command.collections:
+        parent: Dmstr\Collections\Command\CollectionsCommand
+        tags:
+            - { name: console.command, command: 'host:collections' }
+```
+
+`bin/console host:collections` then does the same as `collections:collections`, which stays available, and its help shows the new name. The definition also works below `_defaults` with `autowire` and `autoconfigure`. Do not add `class`: with `autoconfigure` the command would be tagged with its original name as well. The classes are in `Dmstr\Collections\Command`; they are internal apart from this use, so do not extend or call them.
+
 ## References
 
 A string property of the item data can reference another resource by its IRI. The schema marks such a field with `format: iri-reference` and exactly one target:
@@ -1011,7 +1153,7 @@ final class WidgetDeleteProcessor implements ProcessorInterface
 - `$deletedItems` and `$changedItems` are the numbers of items that were deleted and that lost a reference.
 - `toHttpException()` returns the exception for one of the two 409 answers described under [Deleting an item](#deleting-an-item). It throws a `\LogicException` when nothing is refused.
 
-A `ReferenceBlockers` has the list `$blockers` of the items the current caller may read, at most 20, each with `item`, `collection` and `fields`, the number `$totalBlockers` of all of them, `isBlocked()`, and a `toHttpException()` of its own. Without a login, on the command line or in a worker, the list is normally empty, and the total is complete all the same.
+A `ReferenceBlockers` has the list `$blockers` of the items the current caller may read, at most 20, each with `item`, `collection` and `fields`, the number `$totalBlockers` of all of them, `isBlocked()`, and a `toHttpException()` of its own. Without a login, in a command of the host or in a worker, the list is normally empty, and the total is complete all the same.
 
 What the host takes care of:
 
@@ -1141,7 +1283,7 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - Request body of a collection or schema version: at most 256 KiB (413) and at most 511 nested objects and arrays (400), so that a schema at its own limits fits in with white space and escapes.
 - Schema: at most 64 KiB as JSON and 32 levels (422); only internal `$ref`; see [Schema rules](#schema-rules).
 - At most 20 violations are reported per request.
-- When the invalidation of the OpenAPI document fails, publishing a draft or renaming a collection answers 500 although the change is stored. Read the current state before trying again: publishing again is 409, and sending the same name again does not repeat the invalidation, so the old document lives until it expires or is invalidated the next time.
+- When the invalidation of the OpenAPI document fails, publishing a draft or renaming a collection answers 500, and the console command reports an error, although the change is stored. Read the current state before trying again: publishing again is 409, and sending the same name again does not repeat the invalidation, so the old document lives until it expires or is invalidated the next time.
 - Validation uses standard JSON Schema only: the extensions of `opis/json-schema` (filters, mappers, templates, globals, slots, pragmas, `$data`, defaults that write into the data) are switched off, and nothing is loaded from outside.
 - A schema whose references multiply (each step refers twice to the next one through `allOf`) passes the check, but validating an item against it takes exponential time. The permission to write schemas therefore belongs to trusted people only.
 - A costly regular expression in a schema is cut off by PHP's `pcre.backtrack_limit`; `opis/json-schema` then counts the value as not matching.
@@ -1162,7 +1304,7 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - Changes of an item have no draft token or other protection against overwriting: the last writer wins.
 - Who holds `collections:item_write` without `collections:item_read` can replace or delete items by a short id without ever having seen them. A 409 tells such a caller that several items start with the digits.
 - `hydra:operation` in the answer of a single item lists `PUT` and `DELETE` also for callers who hold `collections:item_write` but lack the write permission of the collection, because the utils-bundle checks only the permission of the operation. The call itself is 403. The same holds for `POST` in the list. The OpenAPI document shows the concrete operations correctly.
-- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so a console command or a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical.
+- References: at most 100 values per item and 1024 bytes per value. Entity targets are not permission-checked; only item targets need `collections:item_read` and the read permission of their collection. Targets with composite keys cannot be referenced. A resource of the host with the short name `ContentCollection` or `SchemaVersion` cannot be referenced either; give it another `shortName`. IRIs are built and compared in the router's context, so on the console a host served below a sub-directory must use the same base URL as the API, or valid references are refused as not canonical (see [Base URL and references](#base-url-and-references)).
 - The protection of targets and the rules of `x-on-delete` cover `DELETE` over REST, `ItemWriter::delete()` and entities whose host asks the guard. Every other way passes it by: SQL, DQL, cascades of the database or of Doctrine, and a host that deletes an entity without asking. Nothing cleans up afterwards: the referring items keep the dead IRI and their index entries. They can still be read, but their next change is 422 until the dead reference is removed from the data.
 - References whose target was deleted with 0.2.0 to 0.5.0 stay as they are. `refersTo` finds the items when the IRI of the target is known.
 - An entity the host only marks as deleted (soft delete) still exists for the bundle, because its row stays: whether it can be referenced depends only on whether API Platform still finds it.
@@ -1174,7 +1316,7 @@ The answer itself is `Cache-Control: no-cache, private` by default, so a client 
 - A string in a readable schema that starts with `#/components/schemas/` and names the component of a hidden collection keeps that component in the document of every caller who sees the readable schema. The permission to write schemas therefore belongs to trusted people for this reason as well.
 - Every request for the OpenAPI document reads the database when it has concrete paths, also with a filled cache. The migrations must have run before, otherwise the request fails.
 - A permission that no role holds locks everybody out of what it guards, and one that is no longer registered grants nothing; both can be corrected with `collections:schema_write` (see [Permissions per collection](#permissions-per-collection)).
-- References are checked for the current caller at every save, the unchanged ones included. Who cannot read the target of a reference can neither change the referring item while keeping the reference nor lift it to a newer schema version. This also concerns code without a login, on the command line or in a worker.
+- References are checked for the current caller at every save, the unchanged ones included. Who cannot read the target of a reference can neither change the referring item while keeping the reference nor lift it to a newer schema version. This also concerns code of the host without a login, in a command or in a worker, but not the [console commands](#console-commands) of the bundle.
 - The audit log of the host shows the schemas of hidden collections and drafts to whoever may read it (see [Audit log of schema versions](#audit-log-of-schema-versions)).
 
 ## Development and tests
@@ -1195,7 +1337,7 @@ vendor/bin/phpunit --testsuite unit
 vendor/bin/phpunit --testsuite integration
 ```
 
-The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, lifecycle, publishing, audit log and OpenAPI tests. The audit log tests boot the kernel in an environment of its own, `audit`, which adds `dmstr/doctrine-audit-log-bundle`; every other test runs without it. The race tests start a second PHP process with a database connection of its own, so `proc_open` must be available. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resources only because the bundle registers them. It answers in JSON-LD, the default, and in plain JSON. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the permissions the user holds, comma-separated; a fail-closed test voter grants exactly those. Besides the bundle's permissions the kernel announces four of its own (`TestKernel::HOST_PERMISSIONS`), which the test collections name.
+The suite `unit` needs no database. The suite `integration` boots a test kernel (`./tests/Kernel/TestKernel.php`), runs the bundle migration (up, down to the first version, up again), compares the ORM mapping with the migrated schema and runs the API, lifecycle, publishing, audit log, OpenAPI and console tests. The audit log tests boot the kernel in an environment of its own, `audit`, which adds `dmstr/doctrine-audit-log-bundle`; every other test runs without it. The race tests start a second PHP process with a database connection of its own, so `proc_open` must be available. The test kernel serves the API below `/api` and keeps its project, cache and log directories in the system's temp directory, so API Platform finds the resources only because the bundle registers them. It answers in JSON-LD, the default, and in plain JSON. Requests authenticate with plain headers: `X-Test-User` names the user (without it the request is anonymous), and `X-Test-Permissions` lists the permissions the user holds, comma-separated; a fail-closed test voter grants exactly those. Besides the bundle's permissions the kernel announces four of its own (`TestKernel::HOST_PERMISSIONS`), which the test collections name.
 
 The kernel reads the server from `DATABASE_URL`; override it for another server or major version:
 

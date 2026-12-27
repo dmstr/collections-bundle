@@ -39,9 +39,19 @@ final readonly class LifecycleBody
      */
     public static function read(Request $request, HttpOperation $operation, array $keys): self
     {
-        RequestContentType::assertAccepted($request, $operation);
+        return self::fromStream(RequestContentType::acceptedBody($request, $operation)(), $keys);
+    }
 
-        $value = (new JsonBody(self::MAX_BYTES, self::MAX_DEPTH))->read($request);
+    /**
+     * Like {@see self::read()}, for a body that comes from elsewhere and has
+     * no content type.
+     *
+     * @param resource     $stream
+     * @param list<string> $keys   the accepted keys
+     */
+    public static function fromStream($stream, array $keys): self
+    {
+        $value = (new JsonBody(self::MAX_BYTES, self::MAX_DEPTH))->readStream($stream);
         if (!$value instanceof \stdClass) {
             throw new BadRequestHttpException('The request body must be a JSON object.');
         }
@@ -58,7 +68,17 @@ final readonly class LifecycleBody
     /** The values of the query string, for an operation without a body; other parameters are ignored. */
     public static function query(Request $request): self
     {
-        return new self($request->query->all());
+        return self::fromValues($request->query->all());
+    }
+
+    /**
+     * Values that come without a body; keys nobody reads are ignored.
+     *
+     * @param array<array-key, mixed> $values
+     */
+    public static function fromValues(array $values): self
+    {
+        return new self($values);
     }
 
     public function has(string $key): bool

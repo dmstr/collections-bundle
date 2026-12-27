@@ -8,6 +8,21 @@ namespace Dmstr\Collections;
 
 use Dmstr\ApiPlatformUtils\OpenApi\Filter\OpenApiDocumentFilter;
 use Dmstr\ApiPlatformUtils\OpenApi\OpenApiDocumentInvalidatorInterface;
+use Dmstr\Collections\Command\CollectionCreateCommand;
+use Dmstr\Collections\Command\CollectionDeleteCommand;
+use Dmstr\Collections\Command\CollectionItemsCommand;
+use Dmstr\Collections\Command\CollectionsCommand;
+use Dmstr\Collections\Command\CollectionUpdateCommand;
+use Dmstr\Collections\Command\CommandRunner;
+use Dmstr\Collections\Command\ItemCreateCommand;
+use Dmstr\Collections\Command\ItemDeleteCommand;
+use Dmstr\Collections\Command\ItemReplaceCommand;
+use Dmstr\Collections\Command\ItemsCommand;
+use Dmstr\Collections\Command\SchemaVersionCreateCommand;
+use Dmstr\Collections\Command\SchemaVersionDiscardCommand;
+use Dmstr\Collections\Command\SchemaVersionPublishCommand;
+use Dmstr\Collections\Command\SchemaVersionReplaceCommand;
+use Dmstr\Collections\Command\SchemaVersionsCommand;
 use Dmstr\Collections\Doctrine\JsonBooleanFunction;
 use Dmstr\Collections\Doctrine\JsonDateFunction;
 use Dmstr\Collections\Doctrine\JsonDateTimeFunction;
@@ -30,6 +45,9 @@ use Dmstr\Collections\Lifecycle\StoredVersions;
 use Dmstr\Collections\OpenApi\CollectionItemsOpenApiFactory;
 use Dmstr\Collections\OpenApi\CollectionVisibilityOpenApiFactory;
 use Dmstr\Collections\OpenApi\NumberedNamesOpenApiNormalizer;
+use Dmstr\Collections\Operation\CollectionOperations;
+use Dmstr\Collections\Operation\ItemOperations;
+use Dmstr\Collections\Operation\SchemaVersionOperations;
 use Dmstr\Collections\Publish\SchemaVersionPublisher;
 use Dmstr\Collections\Reference\BlockerFinder;
 use Dmstr\Collections\Reference\CollectionReferenceGuard;
@@ -48,6 +66,8 @@ use Dmstr\Collections\Security\CollectionsPermissions;
 use Dmstr\Collections\Security\CollectionVoter;
 use Dmstr\Collections\Security\RegisteredPermissions;
 use Dmstr\Collections\Security\RegisteredPermissionsPass;
+use Dmstr\Collections\Security\TrustedResourceAccessChecker;
+use Dmstr\Collections\Security\TrustedRun;
 use Dmstr\Collections\Serializer\SchemaVersionNormalizer;
 use Dmstr\Collections\State\ContentCollectionProcessor;
 use Dmstr\Collections\State\ContentCollectionProvider;
@@ -86,6 +106,9 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *    write the items of a collection that names permissions of the host; the
  *    rule is in {@see CollectionAccess}, and {@see RegisteredPermissionsPass}
  *    collects the permissions the host knows;
+ *  - the {@see TrustedRun}, in which nothing of this is checked, for the
+ *    bundle's own commands only, and the {@see TrustedResourceAccessChecker},
+ *    which shows the fields of the bundle's resources there;
  *  - the API resource `Item` below `/collections/{slug}/items` with its
  *    provider and processors, the query {@see PublishedSchemaVersions}, the
  *    {@see ItemDataValidator} and the {@see ItemWriter}, the one save
@@ -99,6 +122,12 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
  *  - the API resource `SchemaVersion` below
  *    `/collections/{slug}/schema-versions` with its provider, processor and
  *    normalizer;
+ *  - {@see CollectionOperations}, {@see SchemaVersionOperations} and
+ *    {@see ItemOperations}, which the providers and processors of the three
+ *    resources call and which need no request;
+ *  - the console commands `collections:…`, one per operation of these
+ *    resources, run by the {@see CommandRunner}; a host gives one a further
+ *    name with a child definition and its own tag `console.command`;
  *  - the {@see SchemaChecker}, the complete check of a schema;
  *  - the {@see CollectionLifecycle}, the one way to create, change and
  *    delete collections and to take their schemas from draft to published
@@ -140,11 +169,16 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(RegisteredPermissions::class)
             // The permissions, set by RegisteredPermissionsPass.
             ->args([[]]);
+        $services->set(TrustedRun::class)
+            ->args([service('request_stack')]);
         $services->set(CollectionAccess::class)
-            ->args([service(RegisteredPermissions::class), service('security.authorization_checker')]);
+            ->args([service(RegisteredPermissions::class), service('security.authorization_checker'), service(TrustedRun::class)]);
         $services->set(CollectionVoter::class)
             ->args([service(CollectionAccess::class)])
             ->tag('security.voter');
+        $services->set(TrustedResourceAccessChecker::class)
+            ->decorate('api_platform.security.resource_access_checker')
+            ->args([service('.inner'), service(TrustedRun::class)]);
 
         // Schemas and validation.
         $services->set(PublishedSchemaVersions::class)
@@ -179,6 +213,7 @@ final class CollectionsBundle extends AbstractBundle
                 service(ReferenceValueExtractor::class),
                 service(ReferenceResolver::class),
                 service('security.authorization_checker'),
+                service(TrustedRun::class),
             ]);
         $services->set(ReferenceIndex::class);
         $services->set(TargetLocks::class)
@@ -212,27 +247,80 @@ final class CollectionsBundle extends AbstractBundle
         $services->set(PaginatedQuery::class)
             ->args([service('api_platform.pagination')]);
 
-        // API Platform state of the resource Item.
-        $services->set(ItemIdUriVariableTransformer::class)
-            // Before API Platform's own transformer of UUIDs (0).
-            ->tag('api_platform.uri_variables.transformer', ['priority' => 100]);
+        // What can be done with collections, schema versions and items, with or without a request.
+        $services->set(CollectionOperations::class)
+            ->args([
+                service(VisibleCollections::class),
+                service(PublishedSchemaVersions::class),
+                service(PaginatedQuery::class),
+                service(CollectionLifecycle::class),
+            ]);
+        $services->set(SchemaVersionOperations::class)
+            ->args([service(VisibleCollections::class), service(PaginatedQuery::class), service(CollectionLifecycle::class)]);
         $services->set(ItemStatusLoader::class)
             ->args([service(PublishedSchemaVersions::class)]);
-        $services->set(ItemProvider::class)
+        $services->set(ItemOperations::class)
             ->args([
                 service('doctrine'),
                 service(VisibleCollections::class),
                 service(PaginatedQuery::class),
                 service(ItemStatusLoader::class),
                 service(ListCriteriaReader::class),
-            ])
+                service(ItemWriter::class),
+            ]);
+
+        // API Platform state of the resource Item.
+        $services->set(ItemIdUriVariableTransformer::class)
+            // Before API Platform's own transformer of UUIDs (0).
+            ->tag('api_platform.uri_variables.transformer', ['priority' => 100]);
+        $services->set(ItemProvider::class)
+            ->args([service(ItemOperations::class)])
             ->tag('api_platform.state_provider');
         $services->set(ItemCreateProcessor::class)
-            ->args([service(ItemWriter::class), service(ItemStatusLoader::class)])
+            ->args([service(ItemOperations::class)])
             ->tag('api_platform.state_processor');
         $services->set(ItemChangeProcessor::class)
-            ->args([service(ItemWriter::class), service(ItemStatusLoader::class)])
+            ->args([service(ItemOperations::class)])
             ->tag('api_platform.state_processor');
+
+        // The same operations as console commands; name and description come from the attribute of the class.
+        $services->set(CommandRunner::class)
+            ->args([
+                service(TrustedRun::class),
+                service('api_platform.serializer'),
+                service('api_platform.metadata.resource.metadata_collection_factory'),
+                service('api_platform.pagination'),
+            ]);
+        foreach ([
+            CollectionOperations::class => [
+                CollectionsCommand::class,
+                CollectionCreateCommand::class,
+                CollectionUpdateCommand::class,
+                CollectionDeleteCommand::class,
+            ],
+            SchemaVersionOperations::class => [
+                SchemaVersionsCommand::class,
+                SchemaVersionCreateCommand::class,
+                SchemaVersionReplaceCommand::class,
+                SchemaVersionDiscardCommand::class,
+                SchemaVersionPublishCommand::class,
+            ],
+            ItemOperations::class => [
+                ItemsCommand::class,
+                ItemCreateCommand::class,
+                ItemReplaceCommand::class,
+                ItemDeleteCommand::class,
+            ],
+        ] as $operations => $commands) {
+            foreach ($commands as $command) {
+                $services->set($command)
+                    ->args([service(CommandRunner::class), service($operations)])
+                    ->tag('console.command');
+            }
+        }
+        $services->set(CollectionItemsCommand::class)
+            ->args([service(CommandRunner::class), service(ItemOperations::class), service('api_platform.iri_converter')])
+            ->tag('console.command');
 
         // The lifecycle of collections and their schemas.
         $services->set(LifecycleTransaction::class)
@@ -252,18 +340,18 @@ final class CollectionsBundle extends AbstractBundle
 
         // API Platform state of the resource ContentCollection.
         $services->set(ContentCollectionProvider::class)
-            ->args([service(VisibleCollections::class), service(PublishedSchemaVersions::class), service(PaginatedQuery::class)])
+            ->args([service(CollectionOperations::class)])
             ->tag('api_platform.state_provider');
         $services->set(ContentCollectionProcessor::class)
-            ->args([service(CollectionLifecycle::class), service(PublishedSchemaVersions::class)])
+            ->args([service(CollectionOperations::class)])
             ->tag('api_platform.state_processor');
 
         // API Platform state of the resource SchemaVersion, and its schema in the answers.
         $services->set(SchemaVersionProvider::class)
-            ->args([service(VisibleCollections::class), service(CollectionLifecycle::class), service(PaginatedQuery::class)])
+            ->args([service(SchemaVersionOperations::class)])
             ->tag('api_platform.state_provider');
         $services->set(SchemaVersionProcessor::class)
-            ->args([service(CollectionLifecycle::class), service(VisibleCollections::class)])
+            ->args([service(SchemaVersionOperations::class)])
             ->tag('api_platform.state_processor');
         $services->set(SchemaVersionNormalizer::class)
             // Before the item normalizers of every format, which it calls.

@@ -38,6 +38,10 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  * pages would tell of hidden entries otherwise, and an entity loaded earlier
  * may hold permissions that have changed since. The permission to read or
  * write at all is checked by the `security` of the operation.
+ *
+ * Nothing is hidden from a trusted caller
+ * ({@see \Dmstr\Collections\Security\TrustedRun}), not even a collection
+ * whose read permission the host no longer registers.
  */
 final class VisibleCollections
 {
@@ -160,8 +164,8 @@ final class VisibleCollections
     }
 
     /**
-     * The number in the URI variable `version`, or null unless it is written
-     * as a positive integer the column can hold (`1`, not `01` or `1abc`).
+     * The number in the URI variable `version`, or null when it is none
+     * ({@see self::parseVersionNumber()}).
      * API Platform casts the variable to int, `1abc` to 1, so the text of
      * the request counts when there is one.
      *
@@ -171,7 +175,13 @@ final class VisibleCollections
     public static function versionNumber(array $uriVariables, array $context): ?int
     {
         $request = $context['request'] ?? null;
-        $version = ($request instanceof Request ? $request->attributes->get('version') : null) ?? $uriVariables['version'] ?? null;
+
+        return self::parseVersionNumber(($request instanceof Request ? $request->attributes->get('version') : null) ?? $uriVariables['version'] ?? null);
+    }
+
+    /** $version as number, or null unless it is written as a positive integer the column can hold (`1`, not `01` or `1abc`). */
+    public static function parseVersionNumber(mixed $version): ?int
+    {
         if ((!\is_string($version) && !\is_int($version)) || 1 !== preg_match('/\A[1-9][0-9]{0,9}\z/', (string) $version)) {
             return null;
         }
@@ -219,6 +229,11 @@ final class VisibleCollections
     /** {@see CollectionAccess::passesRead()} as condition of a query. */
     private function restrictToReadable(QueryBuilder $queryBuilder, string $alias): QueryBuilder
     {
+        if ($this->access->isTrusted()) {
+            // The list below has only registered permissions; a collection may name another one.
+            return $queryBuilder;
+        }
+
         $granted = $this->access->grantedPermissions();
         if ([] === $granted) {
             // `IN ()` is no valid SQL.
